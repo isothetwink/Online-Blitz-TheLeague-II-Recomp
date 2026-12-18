@@ -47,6 +47,8 @@ lan_discovery_port = 14340
 
 Replace the examples with your own LAN or VPN addresses. Swap the two addresses on the other PC. Separate multiple peers with commas. Leave `lan_address` empty for automatic selection. Restart both games and search again.
 
+I have tested this very little it works for me and my friend, please send logs and the errors you are facing if you have any issues
+
 ## F1 menu
 
 Use the D-pad or arrow keys to move, Left/Right to change a value, **A / Enter** to select, and **B / Esc** to go back. The mouse works too. Labels and values fit separate columns, and descriptions wrap above the controls.
