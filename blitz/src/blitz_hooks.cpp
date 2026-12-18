@@ -33,6 +33,10 @@
 #include <immintrin.h>
 
 #include "blitz_settings.h"
+#include "blitz_campaign.h"
+#include "blitz_juice.h"
+#include <memory>
+#include "blitz_resume.h"
 
 #include <rex/logging/log_category.h>
 #include <rex/kernel/heap.h>
@@ -48,8 +52,10 @@
 // in place to a file that doesn't exist (same length). Every other movie
 // (injuries, cutscenes, trailers) plays as normal.
 // ---------------------------------------------------------------------------
+namespace { std::atomic<bool> skip_reload_intro{false}; }
+
 REX_DETOUR(sub_825A9A48, void, (u32 handle, char* fname)) {
-  if (fname && blitz::Settings().skip_intro.Get()) {
+  if (fname && (skip_reload_intro.load() || blitz::Settings().skip_intro.Get())) {
     if (char* hit = std::strstr(fname, "X_LOGO_W.")) hit[7] = 'Z';  // X_LOGO_Z.sfd
   }
   original(handle, fname);
@@ -105,6 +111,19 @@ u32 ShadowSlots() {
 std::mutex g_unlock_log_mutex;
 std::unordered_map<u32, u32> g_unlock_callers;
 }  // namespace
+
+// The meter update supplies the team index in r28 at these two game-code queries.
+REX_HOOK_RAW(sub_8222EE18) {
+  if (ctx.r28.u32 < 2) {
+    const int team = static_cast<int>(ctx.r28.u32) + 1;
+    if ((ctx.lr == 0x82236194 && ctx.r3.u32 == 176 && blitz::Settings().unlimited_clash.Get() == team) ||
+        (ctx.lr == 0x822361BC && ctx.r3.u32 == 177 && blitz::Settings().unlimited_unleashed.Get() == team)) {
+      ctx.r3.u64 = 1;
+      return;
+    }
+  }
+  __imp__sub_8222EE18(ctx, base);
+}
 
 REX_HOOK_RAW(sub_8241D510) {
   const u32 index = ctx.r4.u32 & 0xFFFF;
@@ -329,10 +348,11 @@ struct AudioBarrier {
   std::atomic<u32> round{0};
 };
 
+std::mutex barrier_mutex;
+std::unordered_map<u32, AudioBarrier> barriers;
+
 AudioBarrier& FindAudioBarrier(u32 word) {
-  static std::mutex mutex;
-  static std::unordered_map<u32, AudioBarrier> barriers;  // nodes never move
-  std::lock_guard lock(mutex);
+  std::lock_guard lock(barrier_mutex);
   return barriers[word];
 }
 }  // namespace
@@ -622,7 +642,345 @@ REX_HOOK_RAW(sub_82333680) {
   __imp__sub_82333680(ctx, base);
 }
 
+// ---------------------------------------------------------------------------
+// Reputation levels for the save editor. sub_822BA298 maps the campaign's rep
+// value to its level row: it asks the database manager at 0x82985898 for
+// "campaigndb" (vtable +28), takes table 38 (+12), then the row array (+24)
+// and row count (+40). Rows are 44 bytes with the level's u16 min rep at +34
+// and u16 max at +36. The first time it runs, the same calls are made here and
+// the bounds are copied out; the registers are restored before the original.
+// ---------------------------------------------------------------------------
+namespace { std::atomic<bool> g_rep_levels_read{false}; }
+
+// ---------------------------------------------------------------------------
+// Sponsor gear. sub_822B0BD0(gear, category, level) is the sponsor reward: it
+// sets the item's unlock bit (gear +144, bit 5*category+level) when it is clear
+// and then always equips that level (tail call to sub_822B07D0). The game never
+// rewards an item twice, but after the save editor's "Fill sponsor slots" or
+// "Max sponsor rewards" every bit is already set, and the reward would put the
+// lower level back on. When the bit is already set there is nothing new to
+// give, so the equipped item stays as it is.
+// ---------------------------------------------------------------------------
+REX_HOOK_RAW(sub_822B0BD0) {
+  const u32 gear = ctx.r3.u32;
+  const i32 category = static_cast<i32>(ctx.r4.u32), level = static_cast<i32>(ctx.r5.u32);
+  if (gear && category >= 0 && category < 5 && level >= 0 && level < 7) {
+    const u32 bit = 5u * static_cast<u32>(category) + static_cast<u32>(level);
+    if (bit < 32 && (REX_LOAD_U32(gear + 144) >> bit) & 1u) {
+      REXLOG_INFO("blitz: sponsor reward {}/{} already unlocked, equipped gear kept", category, level);
+      return;
+    }
+  }
+  __imp__sub_822B0BD0(ctx, base);
+}
+
+// Event 14017 in sub_82426CB8 reads the match clock ([[0x82985CE0] + 280])
+// when game state 154 is 8, without checking that a match exists. After a
+// sponsor reward on a save whose gear the editor had filled it ran with no
+// match and crashed (guest read of 0x118). With no match there is no clock to
+// read, so the event does nothing (the handler's own return value is 0).
+REX_HOOK_RAW(sub_82426CB8) {
+  const u32 event = ctx.r5.u32;
+  if (event && REX_LOAD_U32(event + 12) == 14017 && !REX_LOAD_U32(0x82985CE0)) {
+    REXLOG_INFO("blitz: skipped event 14017 with no match (would have crashed)");
+    ctx.r3.u64 = 0;
+    return;
+  }
+  __imp__sub_82426CB8(ctx, base);
+}
+
+REX_HOOK_RAW(sub_822BA298) {
+  if (!g_rep_levels_read.exchange(true)) {
+    const PPCContext saved = ctx;
+    std::vector<blitz::campaign::RepLevel> levels;
+    blitz::campaign::TraitNames traits;
+    auto call = [&](u32 object, u32 slot) {
+      ctx.r3.u64 = object;
+      REX_CALL_INDIRECT_FUNC(REX_LOAD_U32(REX_LOAD_U32(object) + slot));
+      return ctx.r3.u32;
+    };
+    if (const u32 manager = REX_LOAD_U32(0x82985898)) {
+      ctx.r4.u64 = 0x8207D658;  // "campaigndb"
+      if (const u32 db = call(manager, 28)) {
+        ctx.r4.u64 = 38;
+        if (const u32 table = call(db, 12)) {
+          const u32 rows = call(table, 24);
+          const int count = static_cast<i16>(call(table, 40) & 0xFFFF);
+          for (int i = 0; rows && i < count && i < 200; ++i) {
+            const u32 row = rows + 44 * i;
+            levels.push_back({REX_LOAD_U16(row + 34), REX_LOAD_U16(row + 36)});
+          }
+        }
+      }
+      // Team pros (table 2, 100-byte rows) and cons (table 3, 96-byte rows) of
+      // "playerdb" (sub_822D7220 / sub_822D72F8): name at +1.
+      ctx.r4.u64 = 0x82085258;  // "playerdb"
+      if (const u32 db = call(manager, 28)) {
+        for (auto [id, stride] : {std::pair{2u, 100u}, std::pair{3u, 96u}}) {
+          ctx.r4.u64 = id;
+          const u32 table = call(db, 12);
+          if (!table) continue;
+          const u32 rows = call(table, 24);
+          const int count = static_cast<i16>(call(table, 40) & 0xFFFF);
+          auto& out = id == 2 ? traits.pros : traits.cons;
+          for (int i = 0; rows && i < count && i < 64; ++i) {
+            std::string name;
+            for (u32 k = 0; k < 29; ++k) {
+              const u8 c = REX_LOAD_U8(rows + stride * i + 1 + k);
+              if (!c) break;
+              name += (c >= 32 && c < 127) ? char(c) : '?';
+            }
+            out.push_back(name.empty() ? "#" + std::to_string(i) : name);
+          }
+        }
+      }
+    }
+    ctx = saved;
+    std::string text;
+    for (const auto& l : levels) text += std::to_string(l.min) + "-" + std::to_string(l.max) + " ";
+    REXLOG_INFO("blitz: {} reputation levels: {}", levels.size(), text);
+    blitz::campaign::setRepLevels(std::move(levels));
+    REXLOG_INFO("blitz: {} team pros and {} team cons", traits.pros.size(), traits.cons.size());
+    blitz::campaign::setTraitNames(std::move(traits));
+  }
+  __imp__sub_822BA298(ctx, base);
+}
+
+// ---------------------------------------------------------------------------
+// End match cheat. sub_8224ED88(clock) runs once per second of game time and
+// counts the clock down. Clock object = [[0x82985CE0] + 280]: +26 quarter
+// (5 = overtime), +28 minutes, +30 seconds, +32 total seconds. When the quarter
+// is 4 or later and the clock reaches 0:00 with the score not tied, it posts
+// the game's own end-of-game event (91). On request this sets 4th quarter 0:01
+// first, as the game's own debug start does (Q4 0:02, sub_82343CC8); a tie
+// goes to overtime as normal.
+// ---------------------------------------------------------------------------
+REX_HOOK_RAW(sub_8224ED88) {
+  if (blitz::live::endMatchRequested.exchange(false)) {
+    const u32 clock = ctx.r3.u32;
+    if (REX_LOAD_U8(clock + 26) < 4) REX_STORE_U8(clock + 26, 4);
+    REX_STORE_U16(clock + 28, 0);
+    REX_STORE_U16(clock + 30, 1);
+    REX_STORE_U16(clock + 32, 1);
+    REXLOG_INFO("blitz: end match cheat set the clock to quarter {} 0:01", static_cast<unsigned>(REX_LOAD_U8(clock + 26)));
+  }
+  __imp__sub_8224ED88(ctx, base);
+}
+
+// ---------------------------------------------------------------------------
+// Match score cheat. Game = [0x82985CE0], clock object = [game + 280]. The
+// score bytes are clock +12 (the team at clock +96) and +13 (the other team):
+// sub_8231C830(team, points) adds points that way and sub_8224D908 reads them.
+// The local player's team is [game + 316] (the HUD picks its own panel by it).
+// ---------------------------------------------------------------------------
+namespace {
+std::atomic<u8*> g_guest_base{nullptr};
+struct ScoreBytes { u32 mine = 0, theirs = 0; };
+bool FindScoreBytes(u8* base, ScoreBytes& out) {
+  if (!base) return false;
+  const u32 game = REX_LOAD_U32(0x82985CE0);
+  if (!game) return false;
+  const u32 clock = REX_LOAD_U32(game + 280);
+  if (!clock) return false;
+  const u8 quarter = REX_LOAD_U8(clock + 26);
+  if (quarter < 1 || quarter > 5) return false;
+  // +12 is the home team, +13 the away team (confirmed in play: these rows
+  // follow home/away, not the player's side).
+  out = {clock + 12u, clock + 13u};
+  return true;
+}
+}  // namespace
+
+namespace blitz::live {
+bool ReadMatchScore(int& mine, int& theirs) {
+  u8* base = g_guest_base.load();
+  ScoreBytes s;
+  if (!FindScoreBytes(base, s)) return false;
+  mine = REX_LOAD_U8(s.mine);
+  theirs = REX_LOAD_U8(s.theirs);
+  return true;
+}
+bool WriteMatchScore(int mine, int theirs) {
+  u8* base = g_guest_base.load();
+  ScoreBytes s;
+  if (!FindScoreBytes(base, s)) return false;
+  REX_STORE_U8(s.mine, static_cast<u8>(std::clamp(mine, 0, 255)));
+  REX_STORE_U8(s.theirs, static_cast<u8>(std::clamp(theirs, 0, 255)));
+  REXLOG_INFO("blitz: score cheat set the score to {} - {}", mine, theirs);
+  return true;
+}
+}  // namespace blitz::live
+
+// ---------------------------------------------------------------------------
+// Capture exactly the custom roster selected by campaign match setup, including
+// backups. The game rebuilds the two teams before setting up a new matchup.
+namespace {
+using JuiceRoster = std::array<u32,44>;
+
+// The selected juices are given to the campaign team the way a bought juice is:
+// a real juice modifier (type 18, vtable 0x8207B3C8) on each player. The game's
+// own modifier code then does everything a bought juice does, both the stat
+// changes (slot 4, sub_822AFE10) and the play events such as BF-56's Clash icons
+// (slot 10, sub_822B0020). At campaign match setup (the sub_821DDD38 call at
+// 823E0474, where the Grace perk is also attached) each player gets one per
+// selected juice he doesn't already have:
+//   manager = sub_821D85F8(); juice = sub_821D9160(manager, 18) (sub_821D8868
+//   gives it the one-match duration (1, 4) that the match perks use, so it
+//   expires after the match); juice+36 = drug id (its drug-table row);
+//   juice+20 = player (slot 9, sub_822AFB80, sets the same field);
+//   sub_821E0C10(player, juice) attaches it; sub_821DE9A8(player, 1) rebuilds
+//   the player's stats.
+// +26 stays -1, so the juice is not tied to a campaign shop slot.
+u32 GuestCall(PPCContext& ctx, u8* base, u32 function, u32 r3, u32 r4) {
+  const PPCContext saved = ctx;
+  ctx.r3.u64 = r3;
+  ctx.r4.u64 = r4;
+  REX_CALL_INDIRECT_FUNC(function);
+  const u32 result = ctx.r3.u32;
+  ctx = saved;
+  return result;
+}
+
+int AttachMatchJuice(PPCContext& ctx, u8* base, const JuiceRoster& roster, u32 mask) {
+  const u32 manager = GuestCall(ctx, base, 0x821D85F8, 0, 0);
+  if (!manager) return 0;
+  int added = 0;
+  for (const u32 player : roster) {
+    if (!player || REX_LOAD_U8(player + 101)) continue;  // the Grace loop skips these too
+    std::array<bool, 32> has{};
+    const u32 first = REX_LOAD_U32(player + 36), end = REX_LOAD_U32(player + 40);
+    if (end < first || end - first > 4096) continue;
+    for (u32 p = first; p < end; p += 4) {
+      const u32 mod = REX_LOAD_U32(p);
+      if (!mod || REX_LOAD_U32(mod) != 0x8207B3C8) continue;
+      const u32 drug = REX_LOAD_U32(mod + 36);
+      if (drug < has.size()) has[drug] = true;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < blitz::juice::effects.size(); ++i) {
+      const auto drug = static_cast<u32>(blitz::juice::effects[i].drug);
+      if (!(mask & (1u << i)) || drug >= has.size() || has[drug]) continue;
+      const u32 juice = GuestCall(ctx, base, 0x821D9160, manager, 18);
+      if (!juice || REX_LOAD_U32(juice) != 0x8207B3C8) continue;
+      REX_STORE_U32(juice + 36, drug);
+      REX_STORE_U32(juice + 20, player);
+      GuestCall(ctx, base, 0x821E0C10, player, juice);
+      has[drug] = true;
+      changed = true;
+      ++added;
+    }
+    if (changed) GuestCall(ctx, base, 0x821DE9A8, player, 1);
+  }
+  return added;
+}
+}  // namespace
+
+// A player normally carries one juice, and the play-event juices are checked by
+// taking the first type-18 modifier (sub_821DEFA0(player, 18)) and testing its
+// drug row's attributes: BF-56 (attribute 14, Clash icons for long gains) in
+// sub_82206520, Lastix (attribute 12, stamina on a Clash) in sub_822F7220. With
+// several match juices on a player, those two checks get the juice that has the
+// attribute they look for. Every other caller gets the game's own answer.
+REX_HOOK_RAW(sub_821DEFA0) {
+  const u32 lr = ctx.lr, player = ctx.r3.u32, type = ctx.r4.u32;
+  __imp__sub_821DEFA0(ctx, base);
+  const int want = lr == 0x822067E4 ? 14 : lr == 0x822F7290 ? 12 : -1;
+  if (type != 18 || want < 0 || !player) return;
+  const u32 drugs = REX_LOAD_U32(0x82980AB0);
+  const u32 rows = drugs ? REX_LOAD_U32(drugs + 8) : 0;
+  if (!rows) return;
+  const u32 first = REX_LOAD_U32(player + 36), end = REX_LOAD_U32(player + 40);
+  if (end < first || end - first > 4096) return;
+  for (u32 p = first; p < end; p += 4) {
+    const u32 mod = REX_LOAD_U32(p);
+    if (!mod || REX_LOAD_U32(mod) != 0x8207B3C8) continue;
+    const u32 drug = REX_LOAD_U32(mod + 36);
+    if (!drug || drug >= 32) continue;
+    const u32 row = rows + 48 * drug;
+    if (REX_LOAD_U8(row + 33) == want || REX_LOAD_U8(row + 34) == want) {
+      ctx.r3.u64 = mod;
+      return;
+    }
+  }
+}
+
+REX_HOOK_RAW(sub_821DDD38) {
+  const bool campaignTeam = ctx.lr==0x823E0474;
+  __imp__sub_821DDD38(ctx,base);
+  if (!campaignTeam || !ctx.r3.u32) return;
+  const u32 mask = static_cast<u32>(blitz::Settings().match_juice.Get());
+  if (!mask) return;
+  const u32 team=ctx.r3.u32;
+  const u32 players=REX_LOAD_U32(team+8), order=REX_LOAD_U32(team+232);
+  if (!players || !order) return;
+  JuiceRoster roster{};
+  for (u32 i=0;i<roster.size();++i)
+    roster[i]=players+104*REX_LOAD_U32(order+4*i);
+  // Diagnostic, once a session: the game's drug table, so each juice's real
+  // attributes (mapped to stats by sub_822B1540) and amounts are in the log.
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    const u32 drugs = REX_LOAD_U32(0x82980AB0);
+    const u32 rows = drugs ? REX_LOAD_U32(drugs + 8) : 0;
+    for (u32 d = 0; rows && d < 20; ++d) {
+      const u32 row = rows + 48 * d;
+      std::string name;
+      for (u32 k = 0; k < 24; ++k) {
+        const u8 c = REX_LOAD_U8(row + 8 + k);
+        if (!c) break;
+        name += (c >= 32 && c < 127) ? char(c) : '?';
+      }
+      const int a = static_cast<i8>(REX_LOAD_U8(row + 33)), b = static_cast<i8>(REX_LOAD_U8(row + 34));
+      const int sa = a == 9 ? -1 : static_cast<i32>(GuestCall(ctx, base, 0x822B1540, static_cast<u32>(a), 0));
+      const int sb = b == 9 ? -1 : static_cast<i32>(GuestCall(ctx, base, 0x822B1540, static_cast<u32>(b), 0));
+      std::string raw;
+      for (u32 k = 0; k < 48; ++k) {
+        char hex[4];
+        std::snprintf(hex, sizeof hex, "%02x", static_cast<unsigned>(REX_LOAD_U8(row + k)));
+        raw += hex;
+      }
+      REXLOG_INFO("blitz: drug {} '{}' attr {}->stat {} x {} | attr {}->stat {} x {} | {}", d, name, a, sa,
+                  std::bit_cast<f32>(REX_LOAD_U32(row + 36)), b, sb,
+                  std::bit_cast<f32>(REX_LOAD_U32(row + 40)), raw);
+    }
+  }
+  const int added = AttachMatchJuice(ctx, base, roster, mask);
+  REXLOG_INFO("blitz: match juice gave {} juices to the campaign team (selected effects mask {:#x})",
+              added, mask);
+}
+
+// The campaign match initializer reads BlackBook +5 at 823E048C and passes
+// that signed value to the native team stamina modifier. Grace's final reward
+// (BlackBook reward 5) writes 10 there. Other callers read the real record.
+REX_HOOK_RAW(sub_822A5B78) {
+  __imp__sub_822A5B78(ctx, base);
+  if (ctx.lr != 0x823E048C || REX_LOAD_U8(ctx.r3.u32 + 5) == 10) return;
+  if (!blitz::resume::GracePinnedForActiveSlot(base)) return;
+  // This caller reads only byte 5 before initializing its own scratch object
+  // at frame +104. Keep the championship reward and the selected partner intact.
+  const u32 scratch = ctx.r31.u32 + 104;
+  REX_STORE_U8(scratch + 5, 10);
+  ctx.r3.u64 = scratch;
+}
 REX_HOOK_RAW(sub_824B33A0) {
+  if (!g_guest_base.load(std::memory_order_relaxed)) g_guest_base.store(base);
+
   if (blitz::Settings().frame_diag.Get()) g_frame_diag.presents++;
   __imp__sub_824B33A0(ctx, base);
+}
+
+namespace blitz {
+void ResetHooksAfterCampaignUnload() {
+  g_shadow_slots.store(0);
+  std::lock_guard lock(barrier_mutex);
+  barriers.clear();
+  g_pacer = {};
+  g_pair_render = g_scene_this_pass = g_loading_scene = false;
+  g_scene_passes = 0;
+  g_present_interval.store(0);
+  skip_reload_intro.store(true);
+  blitz::live::endMatchRequested.store(false);
+
+
+}
 }

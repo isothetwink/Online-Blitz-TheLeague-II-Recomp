@@ -10,6 +10,8 @@
 #include "blitz_crash_dump.h"
 #include "blitz_fp_guard.h"
 #include "blitz_menu.h"
+#include "blitz_resume.h"
+#include "blitz_campaign.h"
 #include "blitz_settings.h"
 #include "blitz_setup.h"
 #include "blitz_spec_check.h"
@@ -33,6 +35,7 @@
 #endif
 
 namespace blitz {
+
 BlitzSettings& Settings() {
   static BlitzSettings settings;
   return settings;
@@ -331,6 +334,13 @@ class BlitzApp : public rex::app::TitleApp {
     return true;
   }
 
+  void RunCampaignSession() {
+    while (RunFrame()) {
+      auto error = blitz::resume::TakeReloadError();
+      if (!error.empty()) GetUI().ShowMessage(rex::MessageType::kError, "Campaign edit", error);
+    }
+  }
+
   void StartInGameMenu() {
     blitz::StartMenuChordWatcher(GetUI());
     blitz::StartScreenshotKey(GetGraphics(), GetUI());
@@ -419,7 +429,7 @@ int BlitzMain(BlitzApp& app, const rex::CLIArgList& args) {
     if (app.RunSpecCheck() && app.RunSetup() && app.RunLauncher() &&
         (blitz::LogLaunchInfo(), blitz::BackupSaves(), app.LaunchTitle())) {
       app.StartInGameMenu();
-      app.Run();
+      app.RunCampaignSession();
       // before Shutdown unloads the title and stops the graphics a capture would use
       blitz::StopScreenshotKey();
     }

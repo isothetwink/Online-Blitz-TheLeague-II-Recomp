@@ -86,8 +86,8 @@ void ForEachGamepad(Fn&& fn) {
   SDL_free(ids);
 }
 
-inline void ReadSdlPads(InputState& s) {
-  ForEachGamepad([&s](SDL_Gamepad* pad) {
+inline void ReadSdlPads(InputState& s, bool start_accepts) {
+  ForEachGamepad([&s, start_accepts](SDL_Gamepad* pad) {
     const auto b = [pad](SDL_GamepadButton btn) { return SDL_GetGamepadButton(pad, btn); };
     const Sint16 lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
     const Sint16 ly = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);  // + is down
@@ -95,23 +95,24 @@ inline void ReadSdlPads(InputState& s) {
     s.down |= b(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ly > 16000;
     s.left |= b(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || lx < -16000;
     s.right |= b(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > 16000;
-    s.accept |= b(SDL_GAMEPAD_BUTTON_SOUTH) || b(SDL_GAMEPAD_BUTTON_START);
+    s.accept |= b(SDL_GAMEPAD_BUTTON_SOUTH) || (start_accepts && b(SDL_GAMEPAD_BUTTON_START));
     s.back |= b(SDL_GAMEPAD_BUTTON_EAST);
   });
 }
 
-inline bool SdlChordDown() {
-  bool down = false;
-  ForEachGamepad([&down](SDL_Gamepad* pad) {
+struct MenuButtons { bool chord = false, start = false; };
+
+inline void ReadSdlMenuButtons(MenuButtons& buttons) {
+  ForEachGamepad([&buttons](SDL_Gamepad* pad) {
     const auto b = [pad](SDL_GamepadButton btn) { return SDL_GetGamepadButton(pad, btn); };
-    down |= b(SDL_GAMEPAD_BUTTON_GUIDE) ||
+    buttons.start |= b(SDL_GAMEPAD_BUTTON_START);
+    buttons.chord |= b(SDL_GAMEPAD_BUTTON_GUIDE) ||
             (b(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) && b(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) &&
              b(SDL_GAMEPAD_BUTTON_BACK));
   });
-  return down;
 }
 
-inline InputState ReadInput() {
+inline InputState ReadInput(bool start_accepts = true) {
   InputState s{};
 #ifdef _WIN32
   if (OurWindowInFront()) {
@@ -132,7 +133,7 @@ inline InputState ReadInput() {
       s.down |= (b & XINPUT_GAMEPAD_DPAD_DOWN) || ly < -16000;
       s.left |= (b & XINPUT_GAMEPAD_DPAD_LEFT) || lx < -16000;
       s.right |= (b & XINPUT_GAMEPAD_DPAD_RIGHT) || lx > 16000;
-      s.accept |= (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_START)) != 0;
+      s.accept |= (b & XINPUT_GAMEPAD_A) != 0 || (start_accepts && (b & XINPUT_GAMEPAD_START) != 0);
       s.back |= (b & XINPUT_GAMEPAD_B) != 0;
     }
   }
@@ -147,13 +148,13 @@ inline InputState ReadInput() {
     s.back = k[SDL_SCANCODE_ESCAPE] || k[SDL_SCANCODE_BACKSPACE];
   }
 #endif
-  ReadSdlPads(s);
+  ReadSdlPads(s, start_accepts);
   return s;
 }
 
 // True while the controller's menu chord is held: Guide, or LB + RB + Back.
-inline bool MenuChordDown() {
-  bool down = false;
+inline MenuButtons ReadMenuButtons() {
+  MenuButtons buttons;
 #ifdef _WIN32
   const WORD chord =
       XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_BACK;
@@ -162,12 +163,13 @@ inline bool MenuChordDown() {
       XINPUT_STATE st{};
       if (get_state(i, &st) != ERROR_SUCCESS) continue;
       const WORD b = st.Gamepad.wButtons;
-      down |= (b & kGuideButton) != 0 || (b & chord) == chord;
+      buttons.start |= (b & XINPUT_GAMEPAD_START) != 0;
+      buttons.chord |= (b & kGuideButton) != 0 || (b & chord) == chord;
     }
   }
 #endif
-  down |= SdlChordDown();
-  return down;
+  ReadSdlMenuButtons(buttons);
+  return buttons;
 }
 
 // True while F12 (screenshot) is held and the game's window has the keyboard.

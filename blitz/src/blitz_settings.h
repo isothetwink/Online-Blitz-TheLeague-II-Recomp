@@ -14,12 +14,33 @@ namespace blitz {
 class BlitzSettings : public rex::SettingOwner {
  public:
   BlitzSettings() : SettingOwner("blitz") {}
+  REX_SETTING(i32, match_juice, 0, "Selected campaign match juice effects", rex::Range{0,65535});
 
+  REX_SETTING(i32, unlimited_clash, 0, "Unlimited Clash team (0 off, 1 home, 2 away)", rex::Range{0, 2});
+  REX_SETTING(i32, unlimited_unleashed, 0, "Unlimited Unleashed team (0 off, 1 home, 2 away)", rex::Range{0, 2});
+  REX_SETTING(bool, grace_buff, false,
+              "Apply Grace's +10% team stamina reward at campaign match setup");
   REX_SETTING(bool, show_fps, false, "Show the FPS counter (debug overlay) at startup");
   REX_SETTING(bool, launcher, true, "Show the launcher menu before the game starts");
   REX_SETTING(bool, check_updates, true,
               "The launcher asks GitHub for a newer release and offers to install it");
   REX_SETTING(bool, skip_intro, false, "Skip the opening logo video");
+  REX_SETTING(bool, lan_play, true,
+              "Xbox LIVE over your local network: the game's Xbox LIVE menus find and join "
+              "games hosted by other copies on the same LAN (no Microsoft service is used)");
+  REX_SETTING(std::string, lan_peers, "",
+              "LAN play: extra addresses to look for games at, comma separated (for networks "
+              "that block broadcasts, or VPN LANs such as Radmin or ZeroTier)");
+  REX_SETTING(std::string, lan_address, "",
+              "LAN play: this PC's address to give other players (empty: picked automatically)");
+  REX_SETTING(std::string, lan_name, "",
+              "LAN play: your name, shown in game and to other players (empty: your profile's name)");
+  REX_SETTING(i32, lan_bonus_mode, 0,
+              "LAN play: bonus mode for games you host (0 off, 1 Prison Ball, 2 Butterfingaz, "
+              "3 Make It Take It, 4 Lucky 7's, 5 Pain, 6 Bone Crushers); players who join play it too",
+              rex::Range{0, 6});
+  REX_SETTING(i32, lan_discovery_port, 14340, "LAN play: UDP port used to find games",
+              rex::Range{1024, 65535});
   REX_SETTING(i32, save_backups, 10,
               "At each start, copy the saves (user folder) to save_backups and keep this many "
               "copies; 0 turns it off. Skipped when the saves haven't changed, and inside "

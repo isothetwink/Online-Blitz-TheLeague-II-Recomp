@@ -3,7 +3,7 @@
 // Options menu, used two ways:
 //  - Launcher: shown at startup before the game loads, with a "Start game" row.
 //    Settings that only apply at startup take effect by relaunching the process.
-//  - In game: F1, Esc, or the controller's Guide button (or LB + RB + Back).
+//  - In game: F1, Esc, or the controller's Start button held for 750 ms, Guide button (or LB + RB + Back).
 //
 // Layout and behaviour adapted from darkuni's recomp menus
 // (https://github.com/darkuni/outrun-arcade-recomp, MIT License, Copyright (c)
