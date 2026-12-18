@@ -1,55 +1,88 @@
-# Blitz: The League II — native PC recompilation
+# Blitz: The League II — LAN multiplayer & campaign tools
 
-<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+Play head-to-head on two Windows PCs through the game's **Xbox LIVE** menus. Host a bonus mode, track your record against friends, or open **F1** to edit a campaign and customize your next match.
 
-An unofficial native Windows and Linux port of **Blitz: The League II** (Xbox 360, 2008), made
-by *static recompilation* with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
-The game's PowerPC code is translated to C++ ahead of time and compiled into a normal x64
-program (`blitz2.exe` on Windows, `blitz2` on Linux). No emulator runs at play time; the SDK
-provides the Xbox 360 kernel, GPU (Vulkan / Direct3D 12), audio and input layers.
+This is [isothetwink's fork](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp) of [nacholuver1's native PC port](https://github.com/nacholuver1/Blitz-TheLeague-II-Recomp). It uses [ReXGlue](https://github.com/rexglue/rexglue-sdk) to recompile the Xbox 360 game for PC. **You need your own copy of Blitz: The League II.** This repository includes no game data or generated game code.
 
-Companion to [Blitz-TheLeague-Recomp](https://github.com/nacholuver1/Blitz-TheLeague-Recomp)
-(the first game); most of what that project worked out carried over.
+[Getting started](#getting-started) · [LAN and VPN play](#lan-and-vpn-play) · [F1 menu](#f1-menu) · [Campaign editor](#campaign-editor) · [Build from source](#building-from-source)
 
-**This repository contains no game data.** No disc image, no game files, and none of the
-C++ that the recompiler generates from the game's executable. To play, you need your own
-copy of the game.
+## Getting started
 
-> **AI-assisted project.** The code, build scripts, debugging and documentation in this
-> repository were written by [Claude](https://claude.com/claude-code) (Anthropic's AI, via
-> Claude Code), directed and play-tested by [nacholuver1](https://github.com/nacholuver1).
-> Every commit carries a `Co-Authored-By: Claude` trailer. Treat it like any community
-> project: read the code, and report problems in Issues.
+The current multiplayer build targets **64-bit Windows 10 or 11**. Each player needs a compatible build of this fork, their own USA/Europe Xbox 360 disc dump, and about 7 GB of free space for the extracted files. Vulkan is the recommended graphics backend.
 
-## Playing
+1. [Build this fork](#building-from-source) or check [this fork's releases](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases) for a packaged build. GitHub's **Download ZIP** contains source code.
+2. Run `blitz2.exe`. Choose **Use my disc image (.iso)** to extract your dump, or **Use an extracted game folder** and select the folder containing `default.xex`.
+3. Choose **START GAME**. The first launch may show a black screen while shaders compile.
+4. Press **F1** or **hold Start** on your controller to open the in-game menu.
 
-1. Download the latest release from [Releases](../../releases): the `-win64.zip` for Windows or
-   the `-linux-x64.tar.gz` for Linux. Extract it anywhere (it's portable).
-2. Dump your own **Blitz: The League II** disc (USA / Europe release) to an `.iso`.
-3. Run `blitz2.exe` (Windows) or `./blitz2` (Linux), choose **Use my disc image (.iso)** and
-   pick your dump. It checks the game executable, then unpacks the disc into a `game` folder
-   next to the program (about 6.7 GB, one time).
-4. The launcher opens: pick settings, then **START GAME**.
+> [!IMPORTANT]
+> The built-in updater still checks the original project's releases. To keep this fork's features, turn off **Updates** in the launcher or start with `blitz2.exe --blitz.check_updates=false`. Get future multiplayer builds from this fork.
 
-Runs at full speed (60 fps) at 2x render resolution (2560x1440) with FXAA and 16x texture
-filtering on an RTX 4070 SUPER. Keep **VSync on**: game speed follows the frame rate, and the
-game needs the vertical blank to advance.
+## LAN and VPN play
 
-The player README ([release/README.txt](release/README.txt)) covers controls, settings and
-command-line flags (`--blitz.game=` (a disc image or extracted folder, started without the launcher menu), `--blitz.iso=`, `--title.game_root=`, `--blitz.launcher=false`, `--blitz.check_updates=false`,
-`--blitz.skip_intro=true`, `--ui.fullscreen=`, `--gpu.driver=`, and any `--section.name=value`
-from `blitz2.toml`).
+Both PCs run the game locally. The Xbox LIVE menus connect to other copies of this fork on your network without using Microsoft's matchmaking service.
 
-Everything (game files, saves, settings, shader cache, logs) lives in the program's folder.
+1. Connect both PCs to the same LAN or the same virtual LAN, such as Radmin VPN or ZeroTier. Use the same build on both PCs.
+2. Open **F1 → LAN records**. Set **Your name** or leave it blank to use your profile name.
+3. **Host** — Pick **Host bonus mode** before creating the match. Leave it **Off** for a normal game. Return to the game's **Xbox LIVE** menu and host a session.
+4. **Guest** — Open **Xbox LIVE**, search for the same match type, and join the host. The host's bonus mode applies to both players.
 
-### Online with a friend
+The six host options are **Prison Ball**, **Butterfingaz**, **Make It Take It**, **Lucky 7's**, **Pain**, and **Bone Crushers**.
 
-The original Xbox Live mode is offline for good. To play a friend over the internet, stream local
-2-player versus: the host runs the game and the friend joins with
-[Parsec](https://parsec.app/) (Windows host), Steam Remote Play Together (add `blitz2.exe` as a
-non-Steam game; not officially supported by Valve for those) or
-[Sunshine](https://github.com/LizardByte/Sunshine) + Moonlight (Linux host). The friend's
-controller becomes player 2. Press a button on the host's controller first so the host is player 1.
+After a ranked match, open **F1 → LAN records** to see your overall record and leaderboard rank. Use Left/Right on **Opponent** to browse head-to-head results, points scored and allowed, and the last match date. Records are stored in `user/lan-records.txt`. You can also view rankings under **Xbox LIVE → Leaderboards**.
+
+### If the host doesn't appear
+
+Discovery uses UDP port `14340` by default. Check that both PCs use the same discovery port. If the network blocks broadcasts or the game picks the wrong adapter, close the game and edit the existing `[blitz]` section of `blitz2.toml` on each PC.
+
+For example, on a PC with VPN address `10.0.0.10` playing against `10.0.0.11`, use these values.
+
+```toml
+[blitz]
+lan_play = true
+lan_address = "10.0.0.10"
+lan_peers = "10.0.0.11"
+lan_discovery_port = 14340
+```
+
+Replace the examples with your own LAN or VPN addresses. Swap the two addresses on the other PC. Separate multiple peers with commas. Leave `lan_address` empty for automatic selection. Restart both games and search again.
+
+## F1 menu
+
+Use the D-pad or arrow keys to move, Left/Right to change a value, **A / Enter** to select, and **B / Esc** to go back. The mouse works too. Labels and values fit separate columns, and descriptions wrap above the controls.
+
+| Menu | What you can do |
+| --- | --- |
+| **Cheats → Save editing** | Choose a campaign slot and edit the saved team, players, sponsors, and season stats. |
+| **Cheats → Match juice effects** | Toggle any combination of 16 effects for your campaign team without buying juice in the clubhouse. This is separate from the weekly offer. |
+| **Cheats → Unlimited Clash meter / Unlimited Unleashed** | Choose the team for each meter independently. |
+| **Cheats → Home score / Away score** | During play, adjust either score by one with Left/Right or add seven with Enter. |
+| **Cheats → End match** | Move the clock to 0:01 in the fourth quarter and finish after the play. |
+| **LAN records** | Set your display name and host bonus mode, review rankings, and browse opponents. |
+
+## Campaign editor
+
+> [!WARNING]
+> **Apply and reload discards unsaved play.** Save first and keep a separate copy of your `user` folder before editing. The standalone build also keeps up to ten startup backups by default in `save_backups` when saves change.
+
+1. Load your campaign and return to the clubhouse.
+2. Open **F1 → Cheats → Save editing**. Check the **Campaign** slot number and team name before changing anything.
+3. Choose your edits. Leave options on **Keep** to preserve existing values.
+4. Select **Apply and reload**, then select it again to confirm. The game tries to reload the active campaign directly from the clubhouse.
+
+| Option | Effect |
+| --- | --- |
+| **Max Franchise ratings** / **Max roster ratings** | Set all nine ratings to 100 for Franchise alone or for the entire roster. |
+| **Max money** / **Reputation** | Set the balance to $16,777,215 or choose a reputation level. |
+| **Fill sponsor slots** / **Max sponsor rewards** | Unlock all 25 gear items. Max rewards also equips the top item in each category. |
+| **Juice of the Week** | Choose which of ten juices the clubhouse offers this week. |
+| **Grace stamina (+10%)** | Pin the team stamina perk to this campaign. It takes effect at match setup. **Keep (pinned)** means the pin is already saved. |
+| **Team pro** / **Team con** | Change your team's positive and negative traits independently. |
+| **Franchise stats** | Edit season totals. Press Enter to cycle the step through 1, 10, 100, and 1,000, then use Left/Right to adjust. Return to Save editing to apply. |
+
+## Performance
+
+Keep VSync on. If your PC can't hold 60 fps, lower **Render resolution** or select **30** under **Frame rate** to keep the game running at normal speed. **F3** toggles the FPS counter. **Intro video → Skip** skips the opening logo video.
 
 ## Building from source
 
@@ -66,8 +99,8 @@ Different install paths: set `BLITZ_VCVARS` (path to `vcvars64.bat`), `LLVM_DIR`
 `VULKAN_SDK` before running the scripts.
 
 ```bat
-git clone --recursive https://github.com/nacholuver1/Blitz-TheLeague-II-Recomp.git
-cd Blitz-TheLeague-II-Recomp
+git clone --recursive https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp.git
+cd Online-Blitz-TheLeague-II-Recomp
 
 rem 1. ReXGlue SDK v0.11.0 (submodule) + this project's patches, then build and install it
 git -C deps/rexglue-sdk apply ../../patches/rexglue-dcbz-128.patch ../../patches/rexglue-audio-diag.patch ../../patches/rexglue-vsync-relaxed.patch ../../patches/rexglue-ffx-present.patch ../../patches/rexglue-vsync-guest-pacing.patch ../../patches/rexglue-first-press-user0.patch ../../patches/rexglue-audio-starve-snapshot.patch ../../patches/rexglue-gpu-pacing.patch ../../patches/rexglue-no-watermark.patch ../../patches/rexglue-frame-capture.patch
@@ -81,29 +114,15 @@ rem    recompiled C++ to blitz\generated\), reconfigures, then compiles.
 tools\build_blitz.bat release
 
 rem 4. Player zip (blitz2.exe + DLLs + README + licenses, no game data) in dist\
-powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 -Version 1.2.10
 ```
 
 `tools\build_blitz.bat package` builds Release and copies the program files into a local
 `BlitzPC\` play folder without touching its saves or settings.
 
-### Linux (x86-64)
+### Linux support
 
-Tested on Ubuntu 24.04 (under WSL2). Build on the oldest distro you want to support: the
-binary needs that glibc (2.38+) and libstdc++ (GCC 13+) or newer.
-
-```bash
-git clone --recursive https://github.com/nacholuver1/Blitz-TheLeague-II-Recomp.git
-cd Blitz-TheLeague-II-Recomp
-sudo bash tools/linux_deps.sh          # cmake, ninja, clang-20 (apt.llvm.org), SDL/GTK/audio dev packages
-source ~/vulkan/<version>/setup-env.sh # Vulkan SDK 1.4.313+ from https://vulkan.lunarg.com/sdk/home#linux
-tools/build_linux.sh sdk               # applies patches/, builds and installs the SDK
-python3 tools/extract_xiso.py /path/to/your.iso game
-tools/build_linux.sh release           # codegen + build: blitz/out/build/linux-amd64/Release/blitz2
-tools/make_release_linux.sh 1.0.0 --no-build   # dist/BlitzTheLeagueII-1.0.0-linux-x64.tar.gz
-```
-
-With 8 GB of RAM or less, limit parallel jobs (`export CMAKE_BUILD_PARALLEL_LEVEL=6`).
+The upstream project supports Linux. This fork currently compiles [Windows-specific LAN code](blitz/src/blitz_lan.cpp) directly into the game. The included Linux scripts predate that change. For Linux builds of the original port, follow the [upstream instructions](https://github.com/nacholuver1/Blitz-TheLeague-II-Recomp#building-from-source).
 
 ### Game version
 
@@ -111,35 +130,20 @@ The setup screen only accepts the exact `default.xex` this project was made agai
 `4D5707E8`, SHA-256 in [blitz/src/blitz_setup.cpp](blitz/src/blitz_setup.cpp)). Another
 release of the game needs its own addresses in the manifest and hooks, and a new hash.
 
-## How it works (and what it took)
+## Source guide
 
-| Where | What |
-|---|---|
-| [tools/port_addresses.py](tools/port_addresses.py) | Finds functions from Blitz 1 in Blitz 2 by instruction pattern (whole functions from `.pdata`, with branch targets and address immediates masked). Ported the CRT `setjmp`/`longjmp`, the XAPI fiber functions, the engine's recursive-lock wrapper and `XUserCheckPrivilege` in minutes instead of re-deriving them. |
-| [blitz/blitz2_manifest.toml](blitz/blitz2_manifest.toml) | Codegen manifest: `setjmp`/`longjmp`, XAPI fibers mapped to SDK host-fiber shims, and **console-exact vector math** — with the SDK's fast `vmaddfp`/estimates, player faces and arms shot out into long spikes in close-ups. |
-| [blitz/src/main.cpp](blitz/src/main.cpp) | **Vulkan by default** — on Direct3D 12 the game ran at ~10 fps in play (the same was reported for Xenia: [#1628](https://github.com/xenia-project/game-compatibility/issues/1628), [#332](https://github.com/xenia-canary/game-compatibility/issues/332)). **Resolve readback `some`** — `full` (Blitz 1's setting) stalled the CPU on every resolve and held the game at 30 fps, i.e. slow motion; `none` left motion-blur ghost trails; `fast` (the default until 1.2.6) read every resolve back and dipped into the 30s–40s at 2x, while `some` reads back only uncached resolves and holds 59–60 fps with the same picture. **Adaptive VSync** (relaxed FIFO, SDK patch `patches/rexglue-vsync-relaxed.patch`) — strict VSync turned a frame just over 16.7 ms into 30 fps, i.e. half speed. **Faster heavy scenes** — `execute_unclipped_draw_vs_on_cpu` on (Xenia's default) and `clear_memory_page_state` off: full-field kickoffs at 2x went from ~50 to ~60 fps. Synchronous shader compilation, game-folder discovery. |
-| [blitz/src/blitz_hooks.cpp](blitz/src/blitz_hooks.cpp) | Offline user-created content (`XUserCheckPrivilege` grants privilege 247 for campaign create-a-team saves). Optional intro skip: detours CRI Sofdec's `mwPlyStartFname` so the boot movie can't open, and the game moves straight on. Optional **unlock all extras**: the profile keeps 353 item slots (state 3/0 = unlocked) read through `sub_8241D510`; with the setting on, callers that only read a slot get a shadow copy marked unlocked for bonus modes, touchdown codes, concept art and movies, while the earn/buy/save paths keep the real slot, so the save is never changed (research: [docs/unlocks_research.md](docs/unlocks_research.md)). Blitz 1's boot-deadlock fix isn't needed — Blitz 2 ships the corrected lock release. |
-| [blitz/src/blitz_setup.cpp](blitz/src/blitz_setup.cpp) | First-run setup: XDVDFS disc-image unpacker, XEX title-ID / hash check, setup screen. |
-| [blitz/src/blitz_menu.cpp](blitz/src/blitz_menu.cpp) | Pre-game launcher and in-game options menu (F1 / Guide / LB+RB+Back). |
-| [blitz/src/blitz_look.cpp](blitz/src/blitz_look.cpp) | The menus' look, after the game's own menus (scene and colours in `blitz_palette.h`): all drawn, no game art; Impact / Bahnschrift from Windows, DejaVu / Liberation on Linux. |
-| [blitz/src/blitz_updater.cpp](blitz/src/blitz_updater.cpp) | Updates from GitHub releases: the launcher checks `releases/latest`, a newer release opens an Update now / Later popup, the package must match GitHub's SHA-256 digest, files are swapped with `.old` backups (rolled back on failure; `*.toml`, `game`, `user`, `cache`, `logs` never touched) and the new version restarts. WinHTTP + `tar.exe` on Windows, `curl` + `tar` on Linux. The version is `project(VERSION)` in `blitz/CMakeLists.txt`; `BLITZ_UPDATE_URL` points it at a test server. |
-| [patches/](patches/) | SDK patches shared with Blitz 1: `dcbz` clears a 128-byte cache line on Xenon (the codegen cleared 32), and extra audio-stream diagnostics in the log. `rexglue-ffx-present.patch` adds AMD FidelityFX FSR 1 / CAS upscaling to the presenter (ported from Xenia) and a presentation shape setting for ultrawide. `rexglue-vsync-relaxed` / `rexglue-vsync-guest-pacing` add relaxed VSync and keep guest vblanks at the refresh rate with VSync off; `rexglue-first-press-user0` makes the first pad pressed player 1; `rexglue-audio-starve-snapshot` logs audio-starve diagnostics; `rexglue-gpu-pacing` adds GPU frame-pacing diagnostics (pacing log, test-only swap delay), the opt-in late-frame vblank hold (`gpu.xenos.late_frame_vblank`) and Vulkan command buffer / shared memory work. `rexglue-frame-capture` reads the game's frame back for the F12 screenshot key (ported from Xenia, BSD 3-Clause). Apply them in the order listed above (as `tools/build_linux.sh` does). |
-| [tools/](tools/) | Build scripts (Windows and Linux), release packers, ISO extractor, XEX header dump, and debugging helpers. |
-
-## Known issues
-
-- 3x / 4x render resolution is GPU-bound (about 40 / 28 fps on an RTX 4070 SUPER), and the
-  game slows down below 60 fps. 2x (1440p) holds ~60 fps, including full-field kickoffs, so
-  the menus stop at 2x; 3x and 4x remain available from the command line.
-- The first launch shows a black screen for up to a minute while shaders compile; later
-  launches reach the title screen in about 30 seconds.
-- Direct3D 12 (`--gpu.driver=d3d12`) works but runs at ~10 fps in play.
-- Linux: builds and runs (tested under WSL2 with software rendering); not yet play-tested on
-  real Linux hardware with a GPU driver.
+| Area | Files |
+| --- | --- |
+| LAN discovery, sessions, and rankings | [LAN play](blitz/src/blitz_lan.cpp) · [Records](blitz/src/blitz_lan_records.cpp) |
+| Campaign editing and reloading | [Save editor](blitz/src/blitz_campaign.h) · [Reload logic](blitz/src/blitz_resume.cpp) |
+| Match effects and gameplay | [Juice effects](blitz/src/blitz_juice.h) · [Game hooks](blitz/src/blitz_hooks.cpp) |
+| Launcher and F1 overlay | [Menu](blitz/src/blitz_menu.cpp) · [Settings](blitz/src/blitz_settings.h) · [Appearance](blitz/src/blitz_look.cpp) |
+| Recompilation and runtime | [Manifest](blitz/blitz2_manifest.toml) · [Startup](blitz/src/main.cpp) · [SDK patches](patches/) · [Build tools](tools/) |
 
 ## Credits
 
-- Written with [Claude Code](https://claude.com/claude-code) (Anthropic); project direction
+- Multiplayer and campaign fork by [isothetwink](https://github.com/isothetwink).
+- Original port written with [Claude Code](https://claude.com/claude-code) (Anthropic); project direction
   and play-testing by nacholuver1.
 - [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) by Tom Clay, built on [Xenia](https://xenia.jp).
 - Menu layout adapted from [darkuni's outrun-arcade-recomp](https://github.com/darkuni/outrun-arcade-recomp) (MIT).
