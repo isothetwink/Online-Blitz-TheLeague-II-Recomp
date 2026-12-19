@@ -29,7 +29,9 @@ struct H2H {
   uint32_t wins = 0, losses = 0, ties = 0;
   int64_t pointsFor = 0, pointsAgainst = 0, last = 0;
 };
+constexpr size_t kHistoryLimit = 100;
 struct Store {
+  std::map<uint64_t, std::vector<Match>> history;  // newest first
   bool loaded = false;
   std::map<uint64_t, std::string> names;
   std::map<uint64_t, std::map<uint32_t, ViewData>> views;  // xuid -> view -> values
@@ -80,6 +82,12 @@ void Load() {
       int64_t r = 0;
       s >> std::hex >> a >> std::dec >> r;
       if (s) g_store.ratings[a] = r;
+    } else if (kind == "match") {
+      Match m{};
+      s >> std::hex >> a >> m.opponent >> std::dec >> m.when >> m.scored >> m.allowed >> m.result >> m.bonus;
+      if (s && a && m.opponent && m.when > 0 && m.result >= -1 && m.result <= 1 &&
+          m.bonus <= 6 && g_store.history[a].size() < kHistoryLimit)
+        g_store.history[a].push_back(m);
     } else if (kind == "h2h") {
       H2H h;
       s >> std::hex >> a >> b >> std::dec >> h.wins >> h.losses >> h.ties >> h.pointsFor >> h.pointsAgainst >> h.last;
@@ -114,6 +122,10 @@ void Save() {
       std::snprintf(t, sizeof t, "rating %016llx %lld\n", (unsigned long long)x, (long long)r);
       out << t;
     }
+    for (const auto& [player, matches] : g_store.history)
+      for (const auto& m : matches)
+        out << "match " << std::hex << player << ' ' << m.opponent << std::dec << ' ' << m.when
+            << ' ' << m.scored << ' ' << m.allowed << ' ' << m.result << ' ' << m.bonus << '\n';
     for (auto& [l, opps] : g_store.h2h)
       for (auto& [o, h] : opps) {
         std::snprintf(t, sizeof t, "h2h %016llx %016llx %u %u %u %lld %lld %lld\n", (unsigned long long)l,
@@ -121,6 +133,11 @@ void Save() {
                       (long long)h.pointsAgainst, (long long)h.last);
         out << t;
       }
+    out.close();
+    if (!out) {
+      REXLOG_WARN("blitz lan: failed to write records, keeping previous file");
+      return;
+    }
   }
   std::error_code ec;
   std::filesystem::rename(tmp, path, ec);
@@ -199,15 +216,10 @@ std::string Name(uint64_t xuid) {
   return it == g_store.names.end() ? std::string() : it->second;
 }
 
-void WriteStats(uint64_t xuid, uint32_t view, const std::vector<std::pair<uint32_t, Value>>& props) {
-  if (!xuid) return;
+std::vector<Match> History(uint64_t local) {
   std::lock_guard lock(g_mutex);
   Load();
-  ViewData& d = g_store.views[xuid][view];
-  const int64_t period = Period(view);
-  if (d.period != period) { d.values.clear(); d.period = period; }
-  for (auto& [id, v] : props) d.values[id] = v;
-  Save();
+  return g_store.history[local];
 }
 
 std::optional<Value> Read(uint64_t xuid, uint32_t view, uint32_t prop) {
@@ -252,15 +264,32 @@ std::vector<Entry> Board(uint32_t view) {
   return out;
 }
 
-void AddResult(uint64_t local, uint64_t opponent, int result, int64_t pointsFor, int64_t pointsAgainst) {
+void CommitMatch(uint64_t local, Match match, const PendingStats& stats) {
+  const auto opponent = match.opponent;
+  const auto pointsFor = match.scored, pointsAgainst = match.allowed;
+  const auto result = match.result;
   if (!local || !opponent || local == opponent) return;
   std::lock_guard lock(g_mutex);
   Load();
+  // Publish all views, history and ratings together in one replacement file.
+  for (const auto& [xuid, views] : stats) {
+    if (xuid != local && xuid != opponent) continue;
+    for (const auto& [view, props] : views) {
+      auto& d = g_store.views[xuid][view];
+      const auto period = Period(view);
+      if (d.period != period) { d.values.clear(); d.period = period; }
+      for (const auto& [id, value] : props) d.values[id] = value;
+    }
+  }
+  auto& log = g_store.history[local];
+  match.when = int64_t(std::time(nullptr));
+  log.insert(log.begin(), match);
+  if (log.size() > kHistoryLimit) log.resize(kHistoryLimit);
   H2H& h = g_store.h2h[local][opponent];
   if (result > 0) ++h.wins; else if (result < 0) ++h.losses; else ++h.ties;
   h.pointsFor += std::max<int64_t>(pointsFor, 0);
   h.pointsAgainst += std::max<int64_t>(pointsAgainst, 0);
-  h.last = int64_t(std::time(nullptr));
+  h.last = match.when;
   // LAN rating (Elo), used where the game writes no rating of its own.
   auto rating = [](uint64_t x) {
     auto it = g_store.ratings.find(x);

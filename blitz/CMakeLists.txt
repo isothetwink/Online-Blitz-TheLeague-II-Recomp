@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.25)
 # The release version: shown in the launcher and compared with GitHub's latest
 # release by the updater (src/blitz_updater.cpp); tools/make_release*.ps1/sh pack it.
-project(blitz2 VERSION 1.2.10 LANGUAGES CXX)
+project(blitz2 VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +26,7 @@ set(BLITZ_HOST_SOURCES src/blitz_hooks.cpp src/blitz_look.cpp src/blitz_menu.cpp
 add_library(blitz_common OBJECT ${BLITZ_HOST_SOURCES})
 rexglue_setup_host_library(blitz_common)
 target_compile_definitions(blitz_common PRIVATE BLITZ_VERSION="${PROJECT_VERSION}"
-                           BLITZ_REPO="nacholuver1/Blitz-TheLeague-II-Recomp")
+                           BLITZ_REPO="isothetwink/Online-Blitz-TheLeague-II-Recomp")
 if (WIN32)
   target_link_libraries(blitz_common PRIVATE winhttp)  # the updater's downloads
   target_link_libraries(blitz_common PRIVATE ws2_32 iphlpapi)  # LAN play

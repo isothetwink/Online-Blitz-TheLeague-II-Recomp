@@ -57,6 +57,7 @@
 #include <windows.h>
 
 #include "blitz_lan_records.h"
+#include "blitz_lan_play.h"
 #include "blitz_settings.h"
 
 u64 LanXuid();
@@ -143,7 +144,9 @@ struct Session {
   // Each player's overall leaderboard values before this session's first stats
   // write; the match result is how they moved by the end.
   std::map<u64, std::map<u32, records::Value>> baseline;
-  bool counted = false;
+  records::PendingStats pending;
+  u64 opponent = 0;
+  bool finished = false, counted = false;
   u32 bonus = 0;  // bonus mode the match is played in: the host's choice
 };
 
@@ -441,12 +444,86 @@ void NoteFrom(u64 who, const sockaddr_in& from) {
   REXLOG_INFO("blitz lan: player {:016x} reached at {}", who, IpString(ina));
 }
 
-void SendAdverts(SOCKET s, const sockaddr_in& to) {
+// Lightweight control messages use the discovery socket, never the game's
+// input stream. Older builds ignore these messages. Keep the previous pairing
+// for a short time after the game destroys its native session.
+constexpr u32 kProbe = 0x32504C42, kReply = 0x32524C42;
+struct Peer {
+  u64 instance = 0;
+  sockaddr_in address{};
+};
+std::map<u64, Peer> g_profiles;
+struct Pairing {
+  u64 opponent = 0, kid = 0;
+  bool host = false, playing = false;
+  u64 expires = 0, requested = 0, incoming = 0;
+  u64 lastProbe = 0, lastReply = 0;
+  int ms = -1;
+  bool Ready(u64 now) const {
+    return requested > now && incoming > now && expires > now;
+  }
+} g_pair;
+std::atomic<int> g_ping{-2};
+
+void PairLocked(const Session& s, u64 opponent) {
+  const auto kid = KidOf(s.info.data());
+  if (g_pair.kid == kid && g_pair.opponent == opponent) return;
+  g_pair = {};
+  g_pair.opponent = opponent;
+  g_pair.kid = kid;
+  g_pair.host = s.host;
+  g_pair.playing = true;
+  g_ping = -1;
+}
+void EndPairLocked(const Session& s) {
+  if (!g_pair.playing || g_pair.kid != KidOf(s.info.data())) return;
+  g_pair.playing = false;
+  g_pair.expires = GetTickCount64() + 180000;
+  g_ping = -2;
+}
+
+void SendControl(SOCKET sock, const sockaddr_in& to, u32 kind, u64 token, u64 kid, bool invite) {
+  Writer w;
+  w.u32_(kind); w.u32_(kVersion); w.u64_(g_instance);
+  w.u64_(kid); w.u64_(token); w.u32_(invite ? 1 : 0);
+  sendto(sock, reinterpret_cast<const char*>(w.b.data()), int(w.b.size()), 0,
+         reinterpret_cast<const sockaddr*>(&to), sizeof to);
+}
+u64 ProbeTime() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+}
+void OnControl(SOCKET sock, const sockaddr_in& from, u64 who, u32 kind, Reader& r) {
+  const auto kid = r.u64_(), token = r.u64_();
+  const bool invite = r.u32_() == 1;
+  if (!r.ok || r.n) return;
+  std::lock_guard lock(g_mutex);
+  const auto now = GetTickCount64();
+  auto it = g_profiles.find(g_pair.opponent);
+  if (!kid || kid != g_pair.kid || it == g_profiles.end() || it->second.instance != who ||
+      from.sin_addr.s_addr != it->second.address.sin_addr.s_addr ||
+      (!g_pair.playing && g_pair.expires <= now)) return;
+  if (kind == kReply) {
+    const auto elapsed = ProbeTime() - token;
+    if (!token || token != g_pair.lastProbe || elapsed > 3000000) return;
+    g_pair.ms = int(std::max<u64>(1, (elapsed + 500) / 1000));
+    g_pair.lastReply = now;
+    if (g_pair.playing) g_ping = g_pair.ms;
+  } else {
+    SendControl(sock, from, kReply, token, kid, g_pair.requested > now);
+  }
+  g_pair.incoming = invite ? now + 8000 : 0;
+}
+
+void SendAdverts(SOCKET s, const sockaddr_in& to, u64 who = 0) {
   std::vector<std::vector<u8>> packets;
   {
     std::lock_guard lock(g_mutex);
+    if (g_pair.Ready(GetTickCount64()) && g_pair.host) {
+      auto target = g_profiles.find(g_pair.opponent);
+      if (target == g_profiles.end() || target->second.instance != who) return;
+    }
     for (auto& [obj, sess] : g_sessions)
-      if (sess.host) packets.push_back(EncodeAdvert(sess));
+      if (sess.host && !sess.started) packets.push_back(EncodeAdvert(sess));
   }
   for (auto& p : packets)
     sendto(s, reinterpret_cast<const char*>(p.data()), int(p.size()), 0,
@@ -468,13 +545,29 @@ void ListenLoop(SOCKET sock) {
       if (r.u32_() != kVersion) continue;
       const u64 who = r.u64_();
       if (who == g_instance) continue;
+      if (magic == kProbe || magic == kReply) {
+        OnControl(sock, from, who, magic, r);
+        continue;
+      }
       NoteFrom(who, from);
-      if (magic == kMagicQuery) SendAdverts(sock, from);
+      if (magic == kMagicQuery) SendAdverts(sock, from, who);
       if (magic == kMagicProfile) {
         const u64 xuid = r.u64_();
         const u32 len = r.u32_();
         std::string name(std::min<u32>(len, 31), '\0');
-        if (r.ok && len <= 31 && r.take(name.data(), name.size())) records::SetName(xuid, name);
+        if (r.ok && xuid && len <= 31 && r.take(name.data(), name.size())) {
+          auto addr = from;
+          // Profiles originate from an ephemeral socket. Use the listener for probes.
+          const u32 copy = r.n >= 4 ? r.u32_() : 0;
+          const bool local = from.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+          addr.sin_port = htons(u16(blitz::Settings().lan_discovery_port.Get() +
+                                    (local && copy < kMaxCopies ? 1 + copy : 0)));
+          {
+            std::lock_guard lock(g_mutex);
+            g_profiles[xuid] = Peer{who, addr};
+          }
+          records::SetName(xuid, name);
+        }
       }
     }
   }
@@ -550,6 +643,16 @@ std::vector<Advert> Discover(std::chrono::milliseconds wait) {
     sockaddr_in to{}; to.sin_family = AF_INET; to.sin_port = port; to.sin_addr.s_addr = t;
     dests.push_back(to);
   }
+  {
+    std::lock_guard lock(g_mutex);
+    if (g_pair.Ready(GetTickCount64())) {
+      // Contact the previous host directly, even on VPNs that drop broadcasts.
+      if (g_pair.host) return {};
+      const auto peer = g_profiles.find(g_pair.opponent);
+      if (peer == g_profiles.end()) return {};
+      dests.assign(1, peer->second.address);
+    }
+  }
   const auto t0 = Clock::now();
   for (auto& to : dests)
     sendto(g_query, reinterpret_cast<const char*>(w.b.data()), int(w.b.size()), 0,
@@ -614,6 +717,7 @@ void SendProfile() {
   Writer w;
   w.u32_(kMagicProfile); w.u32_(kVersion); w.u64_(g_instance);
   w.u64_(LanXuid()); w.u32_(u32(name.size())); w.bytes(name.data(), name.size());
+  w.u32_(CopyIndex());
   const u16 port = htons(u16(blitz::Settings().lan_discovery_port.Get()));
   std::vector<u32> targets = BroadcastAddresses();
   for (u32 p : PeerAddresses()) targets.push_back(p);
@@ -739,11 +843,18 @@ u32 WriteStatsResults(u8* base, u32 out, u32 cb, const u8* specs, u32 ns, Pick p
 // from how their overall wins, losses and games moved. Call with g_mutex held.
 void FinishMatchLocked(Session& s) {
   if (s.counted) return;
+  EndPairLocked(s);
+  if (!s.finished || !s.opponent) {
+    if (!s.pending.empty()) REXLOG_INFO("blitz lan: incomplete game, provisional stats discarded");
+    return;
+  }
   const u64 me = LanXuid();
   auto before = s.baseline.find(me);
   if (before == s.baseline.end()) return;  // no stats written: not a ranked match
-  s.counted = true;
-  const auto after = records::Snapshot(me, records::kViewOverall);
+  const auto& after = s.pending[me][records::kViewOverall];
+  if (!after.count(records::kPropGames) || !after.count(records::kPropWins) ||
+      !after.count(records::kPropLosses) || !after.count(records::kPropScored) ||
+      !after.count(records::kPropScoredOn)) return;
   auto get = [](const std::map<u32, records::Value>& m, u32 prop) -> int64_t {
     auto it = m.find(prop);
     return it == m.end() ? 0 : it->second.AsInt();
@@ -751,15 +862,14 @@ void FinishMatchLocked(Session& s) {
   auto delta = [&](u32 prop) { return get(after, prop) - get(before->second, prop); };
   const int64_t wins = delta(records::kPropWins), losses = delta(records::kPropLosses);
   const int64_t games = delta(records::kPropGames);
-  if (wins <= 0 && losses <= 0 && games <= 0) return;
+  if (games != 1 || wins < 0 || losses < 0 || wins + losses > 1) return;
   const int result = wins > 0 ? 1 : losses > 0 ? -1 : 0;
   const int64_t pf = delta(records::kPropScored), pa = delta(records::kPropScoredOn);
-  for (u64 o : s.members) {
-    if (o == me) continue;
-    records::AddResult(me, o, result, pf, pa);
-    REXLOG_INFO("blitz lan: match against {} recorded: {} {}-{}", DisplayName(o),
-                result > 0 ? "win" : result < 0 ? "loss" : "tie", pf, pa);
-  }
+  if (pf < 0 || pa < 0 || (result > 0 && pf <= pa) || (result < 0 && pf >= pa) ||
+      (result == 0 && pf != pa)) return;
+  s.counted = true;
+  records::CommitMatch(me, {s.opponent, 0, pf, pa, result, s.bonus}, s.pending);
+  REXLOG_INFO("blitz lan: final score {}-{} against {}", pf, pa, DisplayName(s.opponent));
 }
 
 // ---- XSession handling -----------------------------------------------------
@@ -903,6 +1013,41 @@ void SyncBonus(PPCContext& ctx, u8* base) {
   else REXLOG_INFO("blitz lan: bonus mode {} off", BonusName(have));
 }
 
+// Observe only game datagrams. Discovery and profile broadcasts run on separate
+// sockets and must not mask a stalled peer. Never log packet contents.
+struct GameTraffic {
+  std::atomic<u64> sent{0}, received{0}, sendErrors{0}, recvErrors{0};
+  std::atomic<u64> lastSend{0}, lastReceive{0}, nextReport{0};
+  std::atomic<u32> sendError{0}, recvError{0};
+
+  void Begin() {
+    sent = received = sendErrors = recvErrors = 0;
+    sendError = recvError = 0;
+    lastSend = lastReceive = 0;
+    nextReport = GetTickCount64() + 2000;
+  }
+  void Report(const char* event) {
+    const u64 tx = lastSend.load(), rx = lastReceive.load(), now = GetTickCount64();
+    REXLOG_INFO("blitz lan: {} tx={} rx={} idle ms tx={} rx={} errors tx={} ({}) rx={} ({})",
+                event, sent.load(), received.load(), tx ? now - tx : 0, rx ? now - rx : 0,
+                sendErrors.load(), sendError.load(), recvErrors.load(), recvError.load());
+  }
+  void Packet(bool sending, u32 error) {
+    u64 due = nextReport.load(std::memory_order_relaxed);
+    if (!due) return;
+    const u64 now = GetTickCount64();
+    if (error == 0) {
+      ++(sending ? sent : received);
+      (sending ? lastSend : lastReceive) = now;
+    } else if (error != WSAEWOULDBLOCK && error != WSA_IO_PENDING) {
+      ++(sending ? sendErrors : recvErrors);
+      (sending ? sendError : recvError) = error;
+    }
+    if (now >= due && nextReport.compare_exchange_strong(due, now + 2000))
+      Report("traffic");
+  }
+} g_traffic;
+
 // Returns true when the request was answered here; result in *status.
 bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
   status = 0;
@@ -936,6 +1081,7 @@ bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
       {
         std::lock_guard lock(g_mutex);
         g_sessions[obj] = s;
+        g_traffic.Begin();
       }
       REXLOG_INFO("blitz lan: session created ({}), flags {:#x}, slots {}+{}{}{}", s.host ? "host" : "joining",
                   flags, s.maxPublic, s.maxPrivate, s.bonus ? ", bonus mode " : "", s.bonus ? BonusName(s.bonus) : "");
@@ -948,7 +1094,9 @@ bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
       auto it = g_sessions.find(SessionObject(base, buf));
       if (it != g_sessions.end()) {
         FinishMatchLocked(it->second);
+        g_traffic.Report("session deleted");
         g_sessions.erase(it);
+        if (g_sessions.empty()) g_traffic.nextReport = 0;
       }
       return true;
     }
@@ -979,7 +1127,13 @@ bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
         // Local users are given by index; this LAN play only has user 0 online.
         const u64 x = xuidList ? Load64(base, xuidList + 8 * i) : LanXuid();
         auto at = std::find(members.begin(), members.end(), x);
-        if (msg == 0xB0012 && at == members.end()) members.push_back(x);
+        if (msg == 0xB0012 && at == members.end()) {
+          members.push_back(x);
+          if (x && x != LanXuid()) {
+            it->second.opponent = x;
+            PairLocked(it->second, x);
+          }
+        }
         if (msg == 0xB0013 && at != members.end()) members.erase(at);
       }
       if (msg == 0xB0012) std::thread(SendProfile).detach();
@@ -990,7 +1144,18 @@ bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
       std::lock_guard lock(g_mutex);
       auto it = g_sessions.find(SessionObject(base, buf));
       if (it != g_sessions.end()) {
+        if (msg == 0xB0014 && !it->second.started) {
+          auto& s = it->second;
+          s.baseline.clear();
+          s.pending.clear();
+          s.finished = s.counted = false;
+          if (s.opponent && !g_pair.playing) {
+            g_pair = {};
+            PairLocked(s, s.opponent);
+          }
+        }
         it->second.started = msg == 0xB0014;
+        g_traffic.Report(it->second.started ? "session started" : "session ended");
         if (msg == 0xB0015) FinishMatchLocked(it->second);
       }
       return true;
@@ -1018,7 +1183,16 @@ bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
         want.push_back({Load32(base, ctxs + 8 * i), Load32(base, ctxs + 8 * i + 4)});
       auto all = Discover(std::chrono::milliseconds(700));
       std::vector<Advert> list;
-      for (auto& a : all) if (Matches(a, want)) list.push_back(a);
+      {
+        std::lock_guard lock(g_mutex);
+        const bool rematch = g_pair.Ready(GetTickCount64());
+        auto peer = g_profiles.find(g_pair.opponent);
+        for (auto& a : all) {
+          // Quick Match creates a lobby when the host finds no candidates.
+          if (rematch && (g_pair.host || peer == g_profiles.end() || peer->second.instance != a.instance)) continue;
+          if (!a.started && Matches(a, want)) list.push_back(a);
+        }
+      }
       std::sort(list.begin(), list.end(), [](const Advert& x, const Advert& y) { return x.rttMs < y.rttMs; });
       status = WriteResults(base, out, cb, list, num ? num : 1);
       REXLOG_INFO("blitz lan: search found {} game(s) on the LAN ({} answered)", list.size(), all.size());
@@ -1093,12 +1267,12 @@ bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
       // "Last": these are the player's new totals.
       const u64 xuid = Load64(base, buf + 8);
       const u32 nv = std::min<u32>(Load32(base, buf + 16), 16), views = Load32(base, buf + 20);
-      {
-        std::lock_guard lock(g_mutex);
-        auto it = g_sessions.find(SessionObject(base, buf));
-        if (it != g_sessions.end() && !it->second.baseline.count(xuid))
-          it->second.baseline[xuid] = records::Snapshot(xuid, records::kViewOverall);
-      }
+      std::unique_lock sessionLock(g_mutex);
+      auto it = g_sessions.find(SessionObject(base, buf));
+      if (it == g_sessions.end() || !xuid || it->second.counted) return true;
+      auto& session = it->second;
+      if (!session.baseline.count(xuid))
+        session.baseline[xuid] = records::Snapshot(xuid, records::kViewOverall);
       std::string summary;
       for (u32 v = 0; v < nv && views; ++v) {
         const u32 vp = views + 12 * v;
@@ -1112,7 +1286,7 @@ bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
           else continue;  // strings and binary: none in Blitz's leaderboards
           props.push_back({Load32(base, e), val});
         }
-        records::WriteStats(xuid, id, props);
+        for (const auto& [pid, value] : props) session.pending[xuid][id][pid] = value;
         if (id == records::kViewOverall)
           for (auto& [pid, pv] : props) {
             char t[40];
@@ -1120,9 +1294,11 @@ bool HandleSession(u8* base, u32 msg, u32 buf, u32 len, u32& status) {
             summary += t;
           }
       }
+      sessionLock.unlock();
+      g_traffic.Report("stats write");
       static std::atomic<int> budget{12};
       if (budget.fetch_sub(1) > 0)
-        REXLOG_INFO("blitz lan: stats saved for {} ({} view(s)):{}", DisplayName(xuid), nv, summary);
+        REXLOG_INFO("blitz lan: stats staged for {} ({} view(s)):{}", DisplayName(xuid), nv, summary);
       std::thread(SendProfile).detach();
       return true;
     }
@@ -1526,6 +1702,8 @@ REX_HOOK_RAW(__imp__NetDll_sendto) {  // (caller, s, buf, len, flags, to, tolen)
   static const Export original = FindOriginal("__imp__NetDll_sendto");
   Redirect r(base, ctx.r8.u32);
   if (original) original(ctx, base);
+  if (g_traffic.nextReport.load(std::memory_order_relaxed))
+    g_traffic.Packet(true, ctx.r3.u32 == 0xFFFFFFFF ? GuestLastError(ctx, base) : 0);
 }
 REX_HOOK_RAW(__imp__NetDll_WSASendTo) {  // (caller, s, bufs, n, sent*, flags, to, tolen, ov, cr)
   static const Export original = FindOriginal("__imp__NetDll_WSASendTo");
@@ -1540,11 +1718,16 @@ REX_HOOK_RAW(__imp__NetDll_recvfrom) {  // (caller, s, buf, len, flags, from, fr
   // Windows reports WSAECONNRESET on a UDP socket after one of its packets hit a
   // closed port; the console never does, and the game drops the peer for it.
   for (int i = 0; i < 4 && original && ctx.r3.u32 == 0xFFFFFFFF && Enabled(); ++i) {
-    if (GuestLastError(ctx, base) != 10054) { ctx.r3.u64 = 0xFFFFFFFF; break; }
+    const u32 error = GuestLastError(ctx, base);
+    if (error) g_traffic.Packet(false, error);
+    if (error != WSAECONNRESET) { ctx.r3.u64 = 0xFFFFFFFF; break; }
     ctx = in;
     original(ctx, base);
   }
-  if (static_cast<int32_t>(ctx.r3.u32) >= 0) FixFrom(base, from);
+  if (static_cast<int32_t>(ctx.r3.u32) >= 0) {
+    g_traffic.Packet(false, 0);
+    FixFrom(base, from);
+  }
 }
 REX_HOOK_RAW(__imp__NetDll_WSARecvFrom) {  // (caller, s, bufs, n, recvd*, flags*, from, fromlen*, ov, cr)
   static const Export original = FindOriginal("__imp__NetDll_WSARecvFrom");
@@ -1604,6 +1787,62 @@ REX_HOOK_RAW(sub_826B6900) {
 }
 
 namespace blitz::lan {
+void FinalWhistle() {
+  std::lock_guard lock(g_mutex);
+  for (auto& [obj, s] : g_sessions) {
+    if (s.started && s.opponent && KidOf(s.info.data()) == g_pair.kid) {
+      s.finished = true;
+      REXLOG_INFO("blitz lan: final whistle");
+    }
+  }
+}
+
+void PollPeer() {
+  if (!g_started.load()) return;
+  std::unique_lock lock(g_mutex, std::try_to_lock);
+  if (!lock || !g_pair.opponent) return;
+  const auto now = GetTickCount64();
+  if (!g_pair.playing && g_pair.expires <= now) return;
+  if (g_pair.playing && now - g_pair.lastReply > 3500) g_ping = -1;
+  const auto stamp = ProbeTime();
+  if (stamp - g_pair.lastProbe < 1000000) return;
+  const auto it = g_profiles.find(g_pair.opponent);
+  if (it == g_profiles.end()) return;
+  g_pair.lastProbe = stamp;
+  const auto& addr = it->second.address;
+  SendControl(addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK) ? g_local : g_listen,
+              addr, kProbe, stamp, g_pair.kid, g_pair.requested > now);
+}
+
+std::string PingLabel() {
+  const int ms = g_ping.load();
+  if (ms == -2) {
+    std::unique_lock lock(g_mutex, std::try_to_lock);
+    const auto now = GetTickCount64();
+    if (!lock || g_pair.expires <= now || g_pair.incoming <= now) return {};
+    if (g_pair.Ready(now)) return g_pair.host ? "Rematch ready - host next" : "Rematch ready - join host";
+    return "Rematch invite - F1 > LAN records";
+  }
+  return ms < 0 ? "Ping  --" : "Ping  " + std::to_string(ms) + " ms";
+}
+
+void ToggleRematch() {
+  std::lock_guard lock(g_mutex);
+  const auto now = GetTickCount64();
+  if (g_pair.playing || g_pair.expires <= now) return;
+  g_pair.requested = g_pair.requested > now ? 0 : g_pair.expires;
+  g_pair.lastProbe = 0;
+}
+std::string RematchLabel() {
+  std::lock_guard lock(g_mutex);
+  const auto now = GetTickCount64();
+  if (g_pair.playing) return "Available after match";
+  if (g_pair.expires <= now) return "No recent match";
+  const auto name = DisplayName(g_pair.opponent);
+  if (g_pair.Ready(now)) return g_pair.host ? "Ready - host same match type" : "Ready - search after host";
+  if (g_pair.requested > now) return "Waiting for " + name;
+  return (g_pair.incoming > now ? "Accept from " : "Invite ") + name;
+}
 uint32_t ActiveBonus() { return g_bonusActive.load(); }
 const char* BonusModeName(uint32_t mode) { return BonusName(mode); }
 // Called by the menu after the name changes: the game's screens show it from now on.
@@ -1738,4 +1977,34 @@ REX_HOOK_RAW(sub_82493698) {
     }
   }
   Store64(base, out, value);
+}
+
+// The counter hook orders samples, but the network library also keeps a shared
+// (last sample, accumulated ticks) pair. Two callers can read in order and commit
+// in reverse, which the guest interprets as a 32-bit wrap. Serialize the entire
+// calculation, including initialization and shutdown, without locking game I/O.
+namespace {
+std::mutex g_netClockMutex;
+u64 g_previousMs = 0, g_previousHostMs = 0;
+}
+REX_HOOK_RAW(sub_82699340) {
+  std::lock_guard lock(g_netClockMutex);
+  g_previousMs = g_previousHostMs = 0;
+  __imp__sub_82699340(ctx, base);
+}
+REX_HOOK_RAW(sub_82699390) {
+  std::lock_guard lock(g_netClockMutex);
+  g_previousMs = g_previousHostMs = 0;
+  __imp__sub_82699390(ctx, base);
+}
+REX_HOOK_RAW(sub_826993B0) {
+  std::lock_guard lock(g_netClockMutex);
+  __imp__sub_826993B0(ctx, base);
+  const u64 ms = ctx.r3.u64, host = GetTickCount64();
+  if (g_previousHostMs && g_traffic.nextReport.load(std::memory_order_relaxed) &&
+      (ms < g_previousMs || ms - g_previousMs > host - g_previousHostMs + 1000))
+    REXLOG_WARN("blitz lan: clock discontinuity {} -> {} ms, host elapsed {} ms",
+                g_previousMs, ms, host - g_previousHostMs);
+  g_previousMs = ms;
+  g_previousHostMs = host;
 }

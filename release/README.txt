@@ -1,56 +1,40 @@
-BLITZ: THE LEAGUE II - native PC recompilation
-==============================================
-
-An unofficial native Windows and Linux port of Blitz: The League II (Xbox 360),
-made by static recompilation with the ReXGlue SDK. No emulator. This download
-contains none of the game's data (models, textures, audio, video): you need
-your own copy of the game.
-
-What you need
-  - Your own Blitz: The League II disc for Xbox 360 (the USA / Europe release),
-    dumped to a disc image (.iso). Other releases won't work: the program only
-    matches that exact game executable.
-  - Windows 10 or 11, 64-bit, and a GPU with Vulkan (Direct3D 12 also works
-    but is much slower); or Linux x86-64 with glibc 2.38 and GCC 13's
-    libstdc++ or newer (Ubuntu 24.04, Fedora 39, current Arch / SteamOS /
-    Bazzite) and a Vulkan driver.
-  - About 7 GB of free space next to the program for the unpacked game files.
+BLITZ: THE LEAGUE II - ONLINE EDITION 1.3.0 (WINDOWS x64)
+========================================================
+https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp
 
 First run
-  1. Unzip (Windows) or untar (Linux) this folder anywhere you like - it is
-     fully portable.
-  2. Run blitz2.exe (Windows) or ./blitz2 (Linux). On Linux the file picker
-     needs xdg-desktop-portal or zenity; without one, use --blitz.iso=PATH.
-  3. Choose "Use my disc image (.iso)" and pick your dump. It is checked, then
-     unpacked into a "game" folder next to the program (one time only; you can
-     delete the .iso afterwards if you want).
-     Already extracted the disc with another tool? Choose "Use an extracted
-     game folder" and pick the folder that contains default.xex.
-  4. The launcher opens: pick your settings, then START GAME.
-  The very first launch shows a black screen for up to a minute while shaders
-  compile. Later launches reach the title screen in about 30 seconds.
+  Extract the entire ZIP to a writable directory. Launch blitz2.exe and choose
+  your own USA/Europe Xbox 360 disc image or an extracted folder containing
+  default.xex. Allow 7 GB for extraction. Game data is not included. Select
+  START GAME. The first shader compilation can take a minute.
 
 Controls
-  Launcher / menu : arrows or D-pad / left stick to move, Left/Right to change,
-                    Enter, A or Start to choose. Mouse works too.
-  In game         : F1 or the Guide button (or LB + RB + Back) opens the menu.
-                    B, Esc or F1 closes it.  F3 toggles the FPS counter.
-  Xbox 360 / XInput controllers work out of the box. A wireless controller
-  that went to sleep is picked up again as soon as you press a button.
+  Press F1 or hold Start. Navigate with arrows or D-pad. Select with Enter or A.
+  Go back with Esc or B. F3 toggles the FPS counter.
 
-Playing with a friend online
-  The game's own Xbox Live mode is gone, but local 2-player versus can be
-  shared over the internet by streaming it. The host runs the game; the
-  friend sees a video stream and their controller acts as player 2.
-    - Parsec (free, Windows host): host shares the desktop, the friend
-      connects and gets gamepad permission.
-    - Steam Remote Play Together: add blitz2.exe to Steam (Games > Add a
-      Non-Steam Game), start it from Steam, then invite the friend from the
-      friends list. Valve does not officially support this for non-Steam
-      games, so if the invite option is missing, use Parsec.
-    - Linux host: Sunshine on the host, Moonlight on the friend's PC.
-  The host should press a button on their own controller first, so they are
-  player 1. Expect a little input lag on the friend's side.
+LAN and virtual LAN
+  Both players should run 1.3.0 on the same network or virtual LAN. Open
+  F1 > LAN records for display names and host bonus modes. Use the Xbox LIVE
+  menus to host and search for the same match type. No Microsoft service is
+  involved. If broadcasts are blocked, add the other PC's VPN address to
+  lan_peers in the [blitz] section of blitz2.toml. Discovery uses UDP 14340.
+
+  Ping in the upper right measures the round trip to the other player's
+  discovery listener. Two dashes mean there is no recent reply.
+
+  Rematch: within three minutes of session end, choose F1 > LAN records >
+  Rematch. The opponent accepts in the same menu. When both see Ready, the
+  previous host starts the same match type, then the guest searches. The
+  search targets the previous host directly. Select again to cancel.
+
+  Match history: use Left/Right to browse the last 100 completed ranked games
+  recorded by this build. Your score is first. Provisional stats are discarded
+  if the session ends without a confirmed finish. Old totals are retained.
+
+Campaign
+  Save your progress first. Open F1 > Cheats > Save editing in the clubhouse,
+  verify the slot, select changes and confirm Apply and reload twice. Unsaved
+  progress is lost. Match juice effects are separate from the weekly offer.
 
 Settings
   Saved to blitz2.toml next to the program. Render resolution, anti-aliasing
@@ -87,7 +71,7 @@ Save backups
   Inside RecompLauncher the launcher keeps its own save backups instead.
 
 Updates
-  The launcher asks GitHub for a newer release when it opens. When there is
+  The launcher checks this fork's GitHub releases when it opens. When there is
   one, a popup offers UPDATE NOW or LATER: Update now downloads it, checks it
   against the checksum GitHub lists, puts the new files in place and
   restarts. Your settings, saves (user\) and game files (game\) stay. The
@@ -134,12 +118,10 @@ Everything stays in this folder
 Known issues
   - The first time a new effect appears there can be a short stutter while its
     shader compiles (cached afterwards).
-  - Linux has been tested under WSL2 only; reports from real Linux / Steam Deck
-    hardware are welcome.
+  - This multiplayer build requires 64-bit Windows.
 
 Credits and licenses
-  AI-assisted: the code was written by Claude (Anthropic's AI, via Claude
-  Code), directed and play-tested by nacholuver1.
+  Multiplayer fork by isothetwink. Original port by nacholuver1 with Claude Code.
   ReXGlue SDK (https://github.com/rexglue/rexglue-sdk), based on Xenia
   (https://xenia.jp). Options menu design adapted from darkuni's MIT-licensed
   recomp menus (https://github.com/darkuni/outrun-arcade-recomp). See the

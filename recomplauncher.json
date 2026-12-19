@@ -2,7 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "Blitz: The League II Recomp",
-  "repo": "nacholuver1/Blitz-TheLeague-II-Recomp",
+  "repo": "isothetwink/Online-Blitz-TheLeague-II-Recomp",
   "inputs": [
     {
       "id": "game",

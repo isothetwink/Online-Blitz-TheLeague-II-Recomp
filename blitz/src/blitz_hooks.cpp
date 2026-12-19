@@ -35,6 +35,7 @@
 #include "blitz_settings.h"
 #include "blitz_campaign.h"
 #include "blitz_juice.h"
+#include "blitz_lan_play.h"
 #include <memory>
 #include "blitz_resume.h"
 
@@ -755,6 +756,14 @@ REX_HOOK_RAW(sub_822BA298) {
 // first, as the game's own debug start does (Q4 0:02, sub_82343CC8); a tie
 // goes to overtime as normal.
 // ---------------------------------------------------------------------------
+// Event 91 is emitted by the title after regulation or overtime is decided.
+REX_HOOK_RAW(sub_823659F8) {
+  if ((ctx.lr == 0x8224F02C || ctx.lr == 0x8236D294) && ctx.r4.u32 &&
+      REX_LOAD_U32(ctx.r4.u32) == 91 && REX_LOAD_U32(ctx.r4.u32 + 4) >= 4)
+    blitz::lan::FinalWhistle();
+  __imp__sub_823659F8(ctx, base);
+}
+
 REX_HOOK_RAW(sub_8224ED88) {
   if (blitz::live::endMatchRequested.exchange(false)) {
     const u32 clock = ctx.r3.u32;

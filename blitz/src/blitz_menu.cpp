@@ -6,6 +6,7 @@
 #include "blitz_campaign.h"
 #include "blitz_juice.h"
 #include "blitz_lan_records.h"
+#include "blitz_lan_play.h"
 #include "blitz_resume.h"
 
 #include <algorithm>
@@ -101,7 +102,8 @@ enum Row {
   kSkipIntro,
   kUnlockAll,
   kCheats, kMatchJuice, kMatchEffect, kSaveEditor, kWeeklyJuice, kJuiceChoice, kKeepJuice, kCampaignSlot, kFranchiseCheat, kRosterCheat, kMoneyCheat, kRepCheat, kFillGear, kBestGear, kSaveGrace, kTeamPro, kTeamCon, kSeasonStats, kStatField, kCheatApply, kClash, kUnleashed, kGraceBuff, kMyScore, kTheirScore, kEndMatch, kCheatBack,
-  kLanRecords, kLanName, kLanBonus, kLanOverall, kLanRank, kLanOpponent, kLanRecord, kLanPoints, kLanLast,
+  kLanRecords, kLanName, kLanBonus, kLanOverall, kLanRank, kLanOpponent, kLanRecord, kLanPoints,
+  kLanRematch, kLanHistory, kLanResult, kLanMode, kLanLast,
   kBugReport,
   kCloseMenu,
   kQuit,
@@ -243,6 +245,10 @@ const char* Label(Row row) {
     case kLanRecord: return "Head-to-head record";
     case kLanPoints: return "Points for / against";
     case kLanLast: return "Last played";
+    case kLanRematch: return "Rematch";
+    case kLanHistory: return "Match history";
+    case kLanResult: return "Result";
+    case kLanMode: return "Match mode";
     case kUnlockAll: return "Unlock all extras";
     case kBugReport: return "Make a bug report";
     case kCloseMenu: return "Close menu";
@@ -606,6 +612,10 @@ class BlitzMenu final : public rex::ui::IDialog {
           SetInt("blitz.lan_bonus_mode", Wrap(GetInt("blitz.lan_bonus_mode"), activate < 0 ? -1 : 1, 7));
           Save();
         }
+        else if (row == kLanRematch && activate == 1) lan::ToggleRematch();
+        else if (row == kLanHistory && !history_.empty()) {
+          historyIndex_ = Wrap(historyIndex_, activate < 0 ? -1 : 1, history_.size());
+        }
         else if (row == kLanOpponent && !opponents_.empty()) {
           const int n = static_cast<int>(opponents_.size());
           opponent_ = (opponent_ + (activate < 0 ? n - 1 : 1)) % n;
@@ -793,12 +803,16 @@ class BlitzMenu final : public rex::ui::IDialog {
     if (rows_[sel_] == kTeamPro || rows_[sel_] == kTeamCon)
       note = traits_.pros.empty() ? kNoTraitNames : "Change your campaign team's pro or con. Keep leaves it as it is.";
     if (rows_[sel_] == kSeasonStats) note = "Edit your Franchise player's stats for this season.";
-    if (rows_[sel_] == kLanRecords) note = "Your ranked LAN results: leaderboard rank and your record against each opponent.";
+    if (rows_[sel_] == kLanRecords) note = "Invite your last opponent to a rematch, browse match history or change LAN settings.";
     if (rows_[sel_] == kLanName)
       note = editing_ ? "Type, Backspace deletes, Enter saves, Esc cancels. Pad: Up/Down letter, Left/Right move, A saves, B cancels."
                       : "Enter to change the name other players and the game show. Empty uses your profile's name.";
     else if (rows_[sel_] == kLanBonus)
       note = "Left/Right: the bonus mode of the next LAN game you host. Players who join play it too.";
+    else if (rows_[sel_] == kLanRematch)
+      note = "Enter to invite, accept or cancel within 3 minutes. Once ready, host first, then guest searches.";
+    else if (rows_[sel_] >= kLanHistory && rows_[sel_] <= kLanMode)
+      note = "Browse your last 100 completed ranked matches with Left/Right on Match history. Your score is first.";
     else if (rows_[sel_] >= kLanOverall && rows_[sel_] <= kLanLast)
       note = rows_[sel_] == kLanOpponent ? "Left/Right: everyone you have played on the LAN, most recent first."
            : rows_[sel_] == kLanRank ? "Overall LAN leaderboard (Xbox LIVE > Leaderboards in the game shows it too)."
@@ -1051,8 +1065,11 @@ class BlitzMenu final : public rex::ui::IDialog {
     opponent_ = 0;
     overall_ = LanValue(kLanOverall);
     next_rank_refresh_ = 0;
-    rows_ = {kLanName, kLanBonus, kLanOverall, kLanRank, kLanOpponent, kLanRecord, kLanPoints, kLanLast, kCheatBack};
-    sel_ = 4;
+    history_ = lan_records::History(LanXuid());
+    historyIndex_ = 0;
+    rows_ = {kLanRematch, kLanName, kLanBonus, kLanOverall, kLanRank, kLanOpponent, kLanRecord,
+             kLanPoints, kLanLast, kLanHistory, kLanResult, kLanMode, kCheatBack};
+    sel_ = 0;
     status_.clear();
   }
   std::string LanValue(Row row) const {
@@ -1094,6 +1111,27 @@ class BlitzMenu final : public rex::ui::IDialog {
                    std::to_string(e.rating) + ")";
         return "Unranked";
       }
+      case kLanRematch: return lan::RematchLabel();
+      case kLanHistory:
+      case kLanResult:
+      case kLanMode: {
+        if (history_.empty()) return row == kLanHistory ? "No completed matches yet" : "-";
+        const auto& match = history_[historyIndex_];
+        if (row == kLanMode) return match.bonus ? lan::BonusModeName(match.bonus) : "Standard";
+        if (row == kLanResult) {
+          std::string result = match.result > 0 ? "Win" : match.result < 0 ? "Loss" : "Tie";
+          auto name = lan_records::Name(match.opponent);
+          if (name.empty()) name = "Player " + std::to_string(match.opponent & 0xFFFF);
+          return result + "  " + std::to_string(match.scored) + " - " +
+                 std::to_string(match.allowed) + "  vs " + name;
+        }
+        const std::time_t when = match.when;
+        std::tm tm{};
+        localtime_s(&tm, &when);
+        char date[32];
+        std::strftime(date, sizeof date, "%Y-%m-%d  %H:%M", &tm);
+        return std::to_string(historyIndex_ + 1) + "/" + std::to_string(history_.size()) + "   " + date;
+      }
       case kLanOpponent: {
         if (!o) return "None yet";
         char t[24];
@@ -1119,6 +1157,8 @@ class BlitzMenu final : public rex::ui::IDialog {
   std::string overall_, rank_;
   double next_rank_refresh_ = 0;
   int opponent_ = 0;
+  std::vector<lan_records::Match> history_;
+  int historyIndex_ = 0;
 
   // ---- name editor: keyboard typing, or a controller picking letters
   static constexpr size_t kMaxName = 15;
@@ -1257,14 +1297,34 @@ bool AnyRestartPending() {
   return RestartPending("gpu.resolution_scale_y");
 }
 
+class LanPing final : public rex::ui::DialogBase {
+ public:
+  bool NeedsContinuousPaint() const override { return false; }
+  bool Draw(ImGuiIO& io) override {
+    const auto label = lan::PingLabel();
+    if (label.empty()) return true;
+    const float scale = std::clamp(io.DisplaySize.y / 900.f, .65f, 2.5f);
+    const float size = 18 * scale, pad = 8 * scale;
+    auto* font = ImGui::GetFont();
+    const auto width = font->CalcTextSizeA(size, FLT_MAX, 0, label.c_str()).x;
+    const float x = io.DisplaySize.x - width - 4 * pad;
+    auto* dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled({x, 2 * pad}, {x + width + 2 * pad, 4 * pad + size}, IM_COL32(0,0,0,170), 4 * scale);
+    dl->AddText(font, size, {x + pad, 3 * pad}, IM_COL32(245,245,245,255), label.c_str());
+    return true;
+  }
+};
+
 void StartMenuChordWatcher(rex::ui::IUISystem& ui) {
   if (g_watch_running.exchange(true)) return;
+  ui.PostTask([&ui] { ui.AddDialog(std::make_unique<LanPing>()); });
   g_watch_thread = std::thread([&ui] {
     bool was_down = false;
     bool start_down = false;
     bool opened = false;
     std::chrono::steady_clock::time_point pressed_at;
     while (g_watch_running.load()) {
+      lan::PollPeer();
       const auto buttons = ReadMenuButtons();
       const auto now = std::chrono::steady_clock::now();
       if (buttons.start && !start_down) { pressed_at = now; opened = false; }

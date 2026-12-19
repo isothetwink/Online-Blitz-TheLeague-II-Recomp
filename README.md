@@ -16,7 +16,7 @@ The current multiplayer build targets **64-bit Windows 10 or 11**. Each player n
 4. Press **F1** or **hold Start** on your controller to open the in-game menu.
 
 > [!IMPORTANT]
-> The built-in updater still checks the original project's releases. To keep this fork's features, turn off **Updates** in the launcher or start with `blitz2.exe --blitz.check_updates=false`. Get future multiplayer builds from this fork.
+> Starting with **1.3.0**, the launcher checks [this fork's releases](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases). If you disabled **Updates** on an older build, you can enable it again after installing 1.3.0. RecompLauncher manages its own updates.
 
 ## LAN and VPN play
 
@@ -30,6 +30,13 @@ Both PCs run the game locally. The Xbox LIVE menus connect to other copies of th
 The six host options are **Prison Ball**, **Butterfingaz**, **Make It Take It**, **Lucky 7's**, **Pain**, and **Bone Crushers**.
 
 After a ranked match, open **F1 → LAN records** to see your overall record and leaderboard rank. Use Left/Right on **Opponent** to browse head-to-head results, points scored and allowed, and the last match date. Records are stored in `user/lan-records.txt`. You can also view rankings under **Xbox LIVE → Leaderboards**.
+
+### Ping, rematches and match history
+
+- **Ping** appears in the top right during a session. It measures the round trip to the other player's discovery listener once per second. A dash means no recent reply. Both players need the new build.
+- **Rematch** is available under **F1 → LAN records** for three minutes after a session ends. One player selects **Invite** and the other selects **Accept**. Once both see **Ready**, the previous host starts the same match type first. The guest searches for that type and contacts the previous host directly. Press Enter again to cancel. The game still opens a new session.
+- **Match history** shows your last 100 completed ranked games on this PC. Select it and use Left/Right to see the date, opponent, score and bonus mode. Your score comes first. Earlier builds only kept totals.
+- **Disconnect protection** holds provisional stats in memory until the game signals a finish and reports a result. Unfinished matches leave the saved standings alone. Existing records stay as they were.
 
 ### If the host doesn't appear
 
@@ -116,7 +123,7 @@ rem    recompiled C++ to blitz\generated\), reconfigures, then compiles.
 tools\build_blitz.bat release
 
 rem 4. Player zip (blitz2.exe + DLLs + README + licenses, no game data) in dist\
-powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 -Version 1.2.10
+powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 -Version 1.3.0
 ```
 
 `tools\build_blitz.bat package` builds Release and copies the program files into a local

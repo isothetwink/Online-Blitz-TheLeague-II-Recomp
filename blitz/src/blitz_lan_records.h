@@ -63,8 +63,14 @@ uint32_t ColumnProperty(uint16_t attribute);
 void SetName(uint64_t xuid, const std::string& name);
 std::string Name(uint64_t xuid);  // "" when never heard
 
-// Stores what the game wrote for one player in one view.
-void WriteStats(uint64_t xuid, uint32_t view, const std::vector<std::pair<uint32_t, Value>>& props);
+using PendingStats = std::map<uint64_t, std::map<uint32_t, std::map<uint32_t, Value>>>;
+struct Match {
+  uint64_t opponent;
+  int64_t when, scored, allowed;
+  int result;
+  uint32_t bonus;
+};
+std::vector<Match> History(uint64_t local);
 // The stored value, if any (none once a weekly or monthly view has started over).
 std::optional<Value> Read(uint64_t xuid, uint32_t view, uint32_t prop);
 // Every stored value of one player in one view.
@@ -76,7 +82,7 @@ std::vector<Entry> Board(uint32_t view);
 int64_t Rating(uint64_t xuid, uint32_t view);
 
 // One finished match of `local` against `opponent`: result +1 win, -1 loss, 0 tie.
-void AddResult(uint64_t local, uint64_t opponent, int result, int64_t pointsFor, int64_t pointsAgainst);
+void CommitMatch(uint64_t local, Match match, const PendingStats& stats);
 
 // `local`'s record against everyone it has played, most recent first.
 std::vector<Opponent> Opponents(uint64_t local);
