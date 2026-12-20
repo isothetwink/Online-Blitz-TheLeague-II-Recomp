@@ -1,22 +1,38 @@
-# Blitz: The League II — LAN multiplayer & campaign tools
+# 🏈 Blitz: The League II — LAN multiplayer & campaign tools
 
-Play head-to-head on two Windows PCs through the game's **Xbox LIVE** menus. Host a bonus mode, track your record against friends, or open **F1** to edit a campaign and customize your next match.
+**[Download v1.3.0 for Windows x64 (18.8 MiB)](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases/download/v1.3.0/Online-Blitz-TheLeague-II-1.3.0-win64.zip)** · [Release notes](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases/tag/v1.3.0) · [SHA-256 checksum](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases/download/v1.3.0/Online-Blitz-TheLeague-II-1.3.0-win64.zip.sha256)
+
+Play head-to-head on two PCs over LAN or VPN through the game's **Xbox LIVE** menus. Choose from six bonus modes, track your record against friends, or open **F1** to edit your campaign.
 
 This is [isothetwink's fork](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp) of [nacholuver1's native PC port](https://github.com/nacholuver1/Blitz-TheLeague-II-Recomp). It uses [ReXGlue](https://github.com/rexglue/rexglue-sdk) to recompile the Xbox 360 game for PC. **You need your own copy of Blitz: The League II.** This repository includes no game data or generated game code.
 
 [Getting started](#getting-started) · [LAN and VPN play](#lan-and-vpn-play) · [F1 menu](#f1-menu) · [Campaign editor](#campaign-editor) · [Build from source](#building-from-source)
 
+## What's new in 1.3.0
+
+- **Opening kickoff** — Fixed a timing bug that could trigger “Game session is no longer available” just before kickoff.
+- **Live ping** — Check the top-right corner during a session for the round-trip time to your opponent.
+- **Rematches and history** — Open [F1 → LAN records](#ping-rematches-and-match-history) to invite your last opponent back or review up to 100 ranked results.
+- **Ranked records** — A disconnect before the game confirms a result no longer adds a win or loss to your standings.
+
 ## Getting started
 
-The current multiplayer build targets **64-bit Windows 10 or 11**. Each player needs a compatible build of this fork, their own USA/Europe Xbox 360 disc dump, and about 7 GB of free space for the extracted files. Vulkan is the recommended graphics backend.
+Both players should install **1.3.0** on **64-bit Windows 10 or 11**. Each player needs their own USA/Europe Xbox 360 disc dump and about 7 GB of free space for the extracted game files. Vulkan is the recommended graphics backend.
 
-1. [Build this fork](#building-from-source) or check [this fork's releases](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases) for a packaged build. GitHub's **Download ZIP** contains source code.
+1. [Download the Windows ZIP](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases/download/v1.3.0/Online-Blitz-TheLeague-II-1.3.0-win64.zip) and extract it to a folder you can write to. GitHub's **Code → Download ZIP** contains the source files.
 2. Run `blitz2.exe`. Choose **Use my disc image (.iso)** to extract your dump, or **Use an extracted game folder** and select the folder containing `default.xex`.
 3. Choose **START GAME**. The first launch may show a black screen while shaders compile.
 4. Press **F1** or **hold Start** on your controller to open the in-game menu.
 
+### Upgrading an existing installation
+
+1. Close Blitz and back up your `user` folder.
+2. Extract the Windows ZIP. Open the folder inside it and copy its contents into the folder containing your existing `blitz2.exe`.
+3. Replace the old program files. Keep your game files, `user`, `save_backups` and `blitz2.toml`.
+4. Launch `blitz2.exe` and check that both players are on the same version.
+
 > [!IMPORTANT]
-> Starting with **1.3.0**, the launcher checks [this fork's releases](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases). If you disabled **Updates** on an older build, you can enable it again after installing 1.3.0. RecompLauncher manages its own updates.
+> Install 1.3.0 manually if you're coming from 1.2.10. Its updater checks the original port. Starting with 1.3.0, the built-in launcher checks [this fork's releases](https://github.com/isothetwink/Online-Blitz-TheLeague-II-Recomp/releases). You can turn **Updates** back on after upgrading. RecompLauncher manages its own updates.
 
 ## LAN and VPN play
 
@@ -33,9 +49,9 @@ After a ranked match, open **F1 → LAN records** to see your overall record and
 
 ### Ping, rematches and match history
 
-- **Ping** appears in the top right during a session. It measures the round trip to the other player's discovery listener once per second. A dash means no recent reply. Both players need the new build.
+- **Ping** appears in the top right during a session. It measures the round trip to the other player's discovery listener once per second. Two dashes mean no recent reply. Both players need the new build.
 - **Rematch** is available under **F1 → LAN records** for three minutes after a session ends. One player selects **Invite** and the other selects **Accept**. Once both see **Ready**, the previous host starts the same match type first. The guest searches for that type and contacts the previous host directly. Press Enter again to cancel. The game still opens a new session.
-- **Match history** shows your last 100 completed ranked games on this PC. Select it and use Left/Right to see the date, opponent, score and bonus mode. Your score comes first. Earlier builds only kept totals.
+- **Match history** shows up to 100 recent ranked results on this PC. Select it and use Left/Right to see the date, opponent, score and bonus mode. Your score comes first. Earlier builds only kept totals, so older games won't appear here. A completed game may be missing if its final stats are incomplete or inconsistent.
 - **Disconnect protection** holds provisional stats in memory until the game signals a finish and reports a result. Unfinished matches leave the saved standings alone. Existing records stay as they were.
 
 ### If the host doesn't appear
@@ -54,7 +70,11 @@ lan_discovery_port = 14340
 
 Replace the examples with your own LAN or VPN addresses. Swap the two addresses on the other PC. Separate multiple peers with commas. Leave `lan_address` empty for automatic selection. Restart both games and search again.
 
-I have tested this very little it works for me and my friend, please send logs and the errors you are facing if you have any issues
+### Reporting a disconnect
+
+Rematches have had limited testing across different networks. If a session drops, note the exact error, when it happened, whether you hosted or joined, and whether you used LAN or VPN. For a kickoff disconnect, mention whether it happened at the opening kickoff or after a score.
+
+Use **F1 → Make a bug report** to save diagnostics in `logs/bug_reports`. Review the files and redact IP addresses, player names and other private details before sharing them with your report.
 
 ## F1 menu
 
@@ -67,7 +87,7 @@ Use the D-pad or arrow keys to move, Left/Right to change a value, **A / Enter**
 | **Cheats → Unlimited Clash meter / Unlimited Unleashed** | Choose the team for each meter independently. |
 | **Cheats → Home score / Away score** | During play, adjust either score by one with Left/Right or add seven with Enter. |
 | **Cheats → End match** | Move the clock to 0:01 in the fourth quarter and finish after the play. |
-| **LAN records** | Set your display name and host bonus mode, review rankings, and browse opponents. |
+| **LAN records** | Set your display name and host bonus mode, invite an opponent to a rematch, and browse rankings, opponents and match history. |
 
 ## Campaign editor
 
